@@ -17,7 +17,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
 private val Context.configDataStore: DataStore<Preferences> by preferencesDataStore(
-    name = "rawmic_link_config"
+    name = "nomic_noworries_config"
 )
 
 class ConfigRepository(private val context: Context) {
@@ -33,6 +33,7 @@ class ConfigRepository(private val context: Context) {
         val BIT_DEPTH = stringPreferencesKey("bit_depth")
         val SAMPLES_PER_PACKET = intPreferencesKey("samples_per_packet")
         val PREFERRED_DEVICE_ID = intPreferencesKey("preferred_device_id")
+        val AUTO_SHUTDOWN_MINUTES = intPreferencesKey("auto_shutdown_minutes")
         val SAVED_HOSTS = stringPreferencesKey("saved_hosts")
     }
 
@@ -66,6 +67,7 @@ class ConfigRepository(private val context: Context) {
             bitDepth = bitDepth,
             samplesPerPacket = prefs[Keys.SAMPLES_PER_PACKET] ?: defaultConfig.samplesPerPacket,
             preferredInputDeviceId = deviceId,
+            autoShutdownMinutes = prefs[Keys.AUTO_SHUTDOWN_MINUTES] ?: defaultConfig.autoShutdownMinutes,
             savedHosts = savedHosts
         )
     }
@@ -77,13 +79,14 @@ class ConfigRepository(private val context: Context) {
             prefs[Keys.OUTPUT_MODE] = updated.outputMode.name
             prefs[Keys.TARGET_IP] = updated.targetIp.trim()
             prefs[Keys.PORT] = updated.port
-            prefs[Keys.STREAM_NAME] = updated.streamName.take(16).ifBlank { "RawMic" }
+            prefs[Keys.STREAM_NAME] = updated.streamName.take(16).ifBlank { "NoMic" }
             prefs[Keys.AUDIO_SOURCE] = updated.audioSource.name
             prefs[Keys.CHANNEL_MODE] = updated.channelMode.name
             prefs[Keys.SAMPLE_RATE] = updated.sampleRateHz
             prefs[Keys.BIT_DEPTH] = updated.bitDepth.name
             prefs[Keys.SAMPLES_PER_PACKET] = updated.samplesPerPacket
             prefs[Keys.PREFERRED_DEVICE_ID] = updated.preferredInputDeviceId ?: -1
+            prefs[Keys.AUTO_SHUTDOWN_MINUTES] = updated.autoShutdownMinutes
             prefs[Keys.SAVED_HOSTS] = serializeHosts(updated.savedHosts)
         }
     }
@@ -110,6 +113,7 @@ class ConfigRepository(private val context: Context) {
                 ?: defaultConfig.bitDepth,
             samplesPerPacket = prefs[Keys.SAMPLES_PER_PACKET] ?: defaultConfig.samplesPerPacket,
             preferredInputDeviceId = prefs[Keys.PREFERRED_DEVICE_ID]?.takeIf { it >= 0 },
+            autoShutdownMinutes = prefs[Keys.AUTO_SHUTDOWN_MINUTES] ?: defaultConfig.autoShutdownMinutes,
             savedHosts = prefs[Keys.SAVED_HOSTS]
                 ?.let { deserializeHosts(it) }
                 ?: defaultConfig.savedHosts

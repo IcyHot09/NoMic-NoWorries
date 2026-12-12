@@ -59,7 +59,8 @@ fun HardwareSheetContent(
     onSelectSampleRate: (Int) -> Unit,
     onSelectBitDepth: (BitDepthOption) -> Unit,
     onSelectSamplesPerPacket: (Int) -> Unit,
-    onSelectInputDevice: (Int?) -> Unit
+    onSelectInputDevice: (Int?) -> Unit,
+    onSelectAutoShutdownMinutes: (Int) -> Unit
 ) {
     val totalBytes = config.estimatedTotalUdpBytes()
     val mtuSafe = config.isMtuSafe()
@@ -198,6 +199,22 @@ fun HardwareSheetContent(
                     selected = config.samplesPerPacket == count,
                     onClick = { onSelectSamplesPerPacket(count) },
                     modifier = Modifier.weight(1f).testTag("samples_$count")
+                )
+            }
+        }
+
+        // Auto-Shutdown Watchdog (when no PC connected)
+        SheetLabel("AUTO SHUTDOWN · NO PC")
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf(15 to "15m", 30 to "30m", 60 to "60m", 0 to "OFF").forEach { (mins, label) ->
+                CompactChip(
+                    label = label,
+                    selected = config.autoShutdownMinutes == mins,
+                    onClick = { onSelectAutoShutdownMinutes(mins) },
+                    modifier = Modifier.weight(1f).testTag("auto_shutdown_$mins")
                 )
             }
         }

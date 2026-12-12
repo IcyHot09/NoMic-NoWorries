@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "RawMic Link"
+rootProject.name = "NoMic NoWorries"
 
 include(":app")

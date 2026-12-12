@@ -142,7 +142,7 @@ fun ConsoleScreen(
                             StreamStatus.STREAMING -> "ON AIR · ${formatClock(telemetry.uptimeSeconds)}"
                             StreamStatus.STARTING -> "ARMING"
                             StreamStatus.ERROR -> "FAULT"
-                            StreamStatus.STANDBY -> "RAWMIC"
+                            StreamStatus.STANDBY -> "NOMIC NOWORRIES"
                         },
                         style = MaterialTheme.typography.titleSmall,
                         color = if (isLive) BroadcastCrimson else InkSecondary
@@ -281,15 +281,26 @@ fun ConsoleScreen(
                         "%.1fms",
                         if (isLive) telemetry.packetIntervalMs else config.frameDurationMs()
                     )
+                    val remainingSec = (config.autoShutdownMinutes * 60L - telemetry.idleDisconnectSeconds)
+                        .coerceAtLeast(0L)
+                    val waitingForPc = isLive && !telemetry.isPcConnected && config.autoShutdownMinutes > 0
                     val whisper = when {
-                        isLive && telemetry.fallbackNotice != null -> telemetry.fallbackNotice!!
-                        isLive -> "${telemetry.activeSourceLabel} · $burstMs · ${telemetry.currentBitrateKbps} kbps"
+                        telemetry.autoShutdownMessage != null -> telemetry.autoShutdownMessage
+                        waitingForPc -> "NO PC · AUTO-OFF ${formatClock(remainingSec)}"
+                        isLive && telemetry.fallbackNotice != null -> telemetry.fallbackNotice
+                        isLive -> "PC LINKED · $burstMs · ${telemetry.currentBitrateKbps} kbps"
+                        config.autoShutdownMinutes > 0 -> "${if (probe.supportsUnprocessed) "RAW HAL" else "CLEAN HAL"} · $burstMs · OFF ${config.autoShutdownMinutes}m"
                         else -> "${if (probe.supportsUnprocessed) "RAW HAL" else "CLEAN HAL"} · $burstMs · ZERO DSP"
                     }
                     Text(
                         text = whisper,
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (isLive && telemetry.fallbackNotice != null) VuAmber else InkMuted,
+                        color = when {
+                            waitingForPc -> VuAmber
+                            isLive && telemetry.fallbackNotice != null -> VuAmber
+                            isLive && telemetry.isPcConnected -> SignalEmerald
+                            else -> InkMuted
+                        },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )

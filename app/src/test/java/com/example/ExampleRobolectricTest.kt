@@ -21,7 +21,7 @@ class ExampleRobolectricTest {
     fun `read app name from context`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val appName = context.getString(R.string.app_name)
-        assertEquals("RawMic Link", appName)
+        assertEquals("NoMic NoWorries", appName)
     }
 
     @Test
@@ -33,7 +33,7 @@ class ExampleRobolectricTest {
             samplesPerFrame = 128,
             channels = 2,
             bitDepth = BitDepthOption.PCM_16,
-            streamNameBytes = "RawMic".toByteArray(Charsets.US_ASCII),
+            streamNameBytes = "NoMic".toByteArray(Charsets.US_ASCII),
             frameCounter = 42
         )
         assertEquals('V'.code.toByte(), packet[0])

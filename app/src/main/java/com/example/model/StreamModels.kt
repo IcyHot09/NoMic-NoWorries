@@ -118,13 +118,14 @@ data class StreamConfig(
     val outputMode: OutputMode = OutputMode.VBAN_WIFI,
     val targetIp: String = "192.168.1.100",
     val port: Int = 6980,
-    val streamName: String = "RawMic",
+    val streamName: String = "NoMic",
     val audioSource: AudioSourceOption = AudioSourceOption.UNPROCESSED,
     val channelMode: ChannelModeOption = ChannelModeOption.DUAL_MIC_STEREO,
     val sampleRateHz: Int = 48000,
     val bitDepth: BitDepthOption = BitDepthOption.PCM_16,
     val samplesPerPacket: Int = 128,
     val preferredInputDeviceId: Int? = null,
+    val autoShutdownMinutes: Int = 30,
     val savedHosts: List<SavedHostPreset> = listOf(
         SavedHostPreset("Studio PC (VBAN)", "192.168.1.100", 6980, OutputMode.VBAN_WIFI),
         SavedHostPreset("Studio PC (RMIC DSP)", "192.168.1.100", 6985, OutputMode.RMIC_STUDIO_WIFI)
@@ -211,5 +212,8 @@ data class StreamTelemetry(
     val currentBitrateKbps: Int = 0,
     val packetIntervalMs: Float = 0f,
     val uptimeSeconds: Long = 0L,
-    val isMeteringSuspended: Boolean = false
+    val isMeteringSuspended: Boolean = false,
+    val isPcConnected: Boolean = false,
+    val idleDisconnectSeconds: Long = 0L,
+    val autoShutdownMessage: String? = null
 )

@@ -49,8 +49,9 @@ import com.example.ui.screens.HardwareSheetContent
 import com.example.ui.screens.PcLinkSheetContent
 import com.example.ui.theme.ObsidianChassis
 import com.example.ui.theme.RackPanelDark
-import com.example.ui.theme.RawMicLinkTheme
+import com.example.ui.theme.NoMicNoWorriesTheme
 import com.example.viewmodel.ConsoleViewModel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private enum class ActiveSheet {
@@ -64,8 +65,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            RawMicLinkTheme {
-                RawMicLinkApp()
+            NoMicNoWorriesTheme {
+                NoMicNoWorriesApp(onShutdownApp = { finishAndRemoveTask() })
             }
         }
     }
@@ -73,7 +74,8 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun RawMicLinkApp(
+private fun NoMicNoWorriesApp(
+    onShutdownApp: () -> Unit,
     viewModel: ConsoleViewModel = viewModel()
 ) {
     val context = LocalContext.current
@@ -151,6 +153,24 @@ private fun RawMicLinkApp(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    val autoShutdownEvent by StreamSessionState.autoShutdownEvents.collectAsStateWithLifecycle()
+    val launchTimestamp = remember { System.currentTimeMillis() }
+
+    // Shut down the app cleanly when MicStreamService triggers a no-PC auto-shutdown
+    LaunchedEffect(autoShutdownEvent) {
+        if (autoShutdownEvent > launchTimestamp) {
+            onShutdownApp()
+        }
+    }
+
+    // Standby idle auto-shutdown when no PC is streaming for autoShutdownMinutes
+    LaunchedEffect(telemetry.status, config.autoShutdownMinutes) {
+        if (telemetry.status == StreamStatus.STANDBY && config.autoShutdownMinutes > 0) {
+            delay(config.autoShutdownMinutes * 60_000L)
+            onShutdownApp()
+        }
+    }
+
     LaunchedEffect(userBanner) {
         userBanner?.let { msg ->
             snackbarHostState.showSnackbar(msg)
@@ -160,7 +180,7 @@ private fun RawMicLinkApp(
 
     fun copyToClipboard(text: String, confirmation: String) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("RawMic Link", text))
+        cm.setPrimaryClip(ClipData.newPlainText("NoMic NoWorries", text))
         scope.launch { snackbarHostState.showSnackbar(confirmation) }
     }
 
@@ -173,10 +193,10 @@ private fun RawMicLinkApp(
         val shareIntent = Intent(Intent.ACTION_SEND).apply {
             type = "text/x-python"
             putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_SUBJECT, "rawmic_pc_studio.py")
+            putExtra(Intent.EXTRA_SUBJECT, "nomic_pc_studio.py")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        context.startActivity(Intent.createChooser(shareIntent, "Share rawmic_pc_studio.py"))
+        context.startActivity(Intent.createChooser(shareIntent, "Share nomic_pc_studio.py"))
     }
 
     Scaffold(
@@ -237,7 +257,8 @@ private fun RawMicLinkApp(
                     onSelectSampleRate = viewModel::selectSampleRate,
                     onSelectBitDepth = viewModel::selectBitDepth,
                     onSelectSamplesPerPacket = viewModel::selectSamplesPerPacket,
-                    onSelectInputDevice = viewModel::selectPreferredInputDevice
+                    onSelectInputDevice = viewModel::selectPreferredInputDevice,
+                    onSelectAutoShutdownMinutes = viewModel::selectAutoShutdownMinutes
                 )
                 ActiveSheet.PC_LINK -> {
                     val script = remember(config) { viewModel.generatePcScript() }

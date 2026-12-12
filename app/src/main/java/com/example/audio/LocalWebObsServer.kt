@@ -40,12 +40,12 @@ class LocalWebObsServer(
                 try {
                     val client = ss.accept()
                     client.tcpNoDelay = true
-                    Thread({ handleConnection(client) }, "RawMic-WebClient").start()
+                    Thread({ handleConnection(client) }, "NoMic-WebClient").start()
                 } catch (_: Exception) {
                     if (!running.get()) break
                 }
             }
-        }, "RawMic-WebServer").apply {
+        }, "NoMic-WebServer").apply {
             isDaemon = true
             start()
         }
@@ -185,7 +185,7 @@ class LocalWebObsServer(
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>RawMic Link</title>
+<title>NoMic NoWorries</title>
 <style>
   body { margin:0; background:#090B0E; color:#F1F5F9; font-family:system-ui,-apple-system,sans-serif; display:flex; align-items:center; justify-content:center; min-height:100vh; }
   .unit { width:min(440px,92vw); background:#13161C; border:1px solid #262C36; border-radius:20px; padding:24px; }
@@ -202,7 +202,7 @@ class LocalWebObsServer(
 </head>
 <body>
 <div class="unit">
-  <h1>RAWMIC // LIVE</h1>
+  <h1>NOMIC NOWORRIES // LIVE</h1>
   <div class="row">
     <button id="btnStart">Listen</button>
     <button id="btnRec" class="sec">Rec WAV</button>
@@ -277,7 +277,7 @@ document.getElementById('btnRec').onclick = () => {
     let idx = 44;
     for (const ch of recChunks) for (let i=0;i<ch.length;i++) { dv.setInt16(idx, Math.max(-1,Math.min(1,ch[i]))*32767, true); idx+=2; }
     const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([wav],{type:'audio/wav'}));
-    a.download = 'rawmic_studio.wav'; a.click();
+    a.download = 'nomic_studio.wav'; a.click();
   }
 };
 </script>

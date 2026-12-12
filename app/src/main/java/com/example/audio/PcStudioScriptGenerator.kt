@@ -5,7 +5,7 @@ import com.example.model.StreamConfig
 
 /**
  * Generates an ultra-fast, 100% vectorized NumPy/BLAS Windows PC Studio DSP receiver
- * (rawmic_pc_studio.py) using Block-NLMS adaptive dual-mic noise cancellation (<0.5% PC CPU).
+ * (nomic_pc_studio.py) using Block-NLMS adaptive dual-mic noise cancellation (<0.5% PC CPU).
  */
 object PcStudioScriptGenerator {
 
@@ -18,11 +18,11 @@ object PcStudioScriptGenerator {
         return """
 #!/usr/bin/env python3
 \"\"\"
-RawMic Link — Vectorized Windows PC Dual-Mic Studio DSP (rawmic_pc_studio.py)
+NoMic NoWorries — Vectorized Windows PC Dual-Mic Studio DSP (nomic_pc_studio.py)
 -----------------------------------------------------------------------------
 1. Install VB-Cable (https://vb-audio.com/Cable/) once.
 2. pip install numpy scipy sounddevice
-3. python rawmic_pc_studio.py
+3. python nomic_pc_studio.py
 4. Pick "CABLE Output (VB-Audio Virtual Cable)" as your mic in Discord / OBS / Zoom.
 \"\"\"
 
@@ -30,6 +30,7 @@ import collections
 import socket
 import struct
 import threading
+import time
 import numpy as np
 import sounddevice as sd
 from numpy.lib.stride_tricks import sliding_window_view
@@ -57,9 +58,9 @@ ring_samples = 0
 def find_vbcable_device() -> int | None:
     for idx, dev in enumerate(sd.query_devices()):
         if dev["max_output_channels"] >= 1 and TARGET_OUTPUT_KEYWORD.lower() in dev["name"].lower():
-            print(f"[RawMic PC] Output -> [{idx}] {dev['name']}")
+            print(f"[NoMic PC] Output -> [{idx}] {dev['name']}")
             return idx
-    print("[RawMic PC] VB-Cable not found -> using default output.")
+    print("[NoMic PC] VB-Cable not found -> using default output.")
     return None
 
 
@@ -123,15 +124,23 @@ def udp_listener(dsp: VectorizedDualMicDSP):
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536)
     sock.bind(("0.0.0.0", LISTEN_PORT))
-    print(f"[RawMic PC] Listening UDP :{LISTEN_PORT} (RMIC v1 & VBAN)")
+    print(f"[NoMic PC] Listening UDP :{LISTEN_PORT} (RMIC v1 & VBAN)")
+    last_ack = 0.0
     while True:
-        data, _ = sock.recvfrom(4096)
+        data, addr = sock.recvfrom(4096)
         if len(data) < 28:
             continue
         magic = data[:4]
         if magic == b"RMIC":
             _, ch, fmt_code, _flags, _sr, _nbs, _res, _seq, _ts = struct.unpack("<BBBBIHHII", data[4:24])
             pcm = decode_pcm(data[24:], max(1, ch), fmt_code)
+            now = time.monotonic()
+            if now - last_ack >= 3.0:
+                last_ack = now
+                try:
+                    sock.sendto(b"NOMIC_ACK", addr)
+                except OSError:
+                    pass
         elif magic == b"VBAN":
             ch = (data[6] & 0xFF) + 1
             vban_dt = data[7] & 0x07
@@ -190,7 +199,7 @@ def main():
         device=out_dev,
         callback=callback,
     ):
-        print("[RawMic PC] Vectorized Studio DSP active. Ctrl+C to quit.")
+        print("[NoMic PC] Vectorized Studio DSP active. Ctrl+C to quit.")
         threading.Event().wait()
 
 

@@ -65,8 +65,20 @@ object StreamSessionState {
         )
     }
 
+    private val _autoShutdownEvents = MutableStateFlow(0L)
+    val autoShutdownEvents: StateFlow<Long> = _autoShutdownEvents.asStateFlow()
+
     fun updateTelemetry(transform: (StreamTelemetry) -> StreamTelemetry) {
         _telemetry.update(transform)
+    }
+
+    fun triggerAutoShutdown(reason: String) {
+        _meters.value = LiveMeterSnapshot()
+        _telemetry.value = StreamTelemetry(
+            isMeteringSuspended = !isUiForegrounded.get(),
+            autoShutdownMessage = reason
+        )
+        _autoShutdownEvents.value = System.currentTimeMillis()
     }
 
     fun resetToStandby() {

@@ -273,7 +273,7 @@ fun PcLinkSheetContent(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Button(
-                    onClick = { onCopyText(pythonScript, "rawmic_pc_studio.py copied") },
+                    onClick = { onCopyText(pythonScript, "nomic_pc_studio.py copied") },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = SignalEmerald,
                         contentColor = ObsidianChassis
@@ -297,7 +297,7 @@ fun PcLinkSheetContent(
 
         // Ultra-short 1-line-per-mode cheat sheet
         Text(
-            text = "VBAN -> Voicemeeter :6980  ·  RMIC -> rawmic_pc_studio.py :6985\nWEB -> Open URL in Edge/OBS  ·  AUX -> 3.5mm/DAC to PC Line-In",
+            text = "VBAN -> Voicemeeter :6980  ·  RMIC -> nomic_pc_studio.py :6985\nWEB -> Open URL in Edge/OBS  ·  AUX -> 3.5mm/DAC to PC Line-In",
             style = MaterialTheme.typography.labelSmall,
             color = InkMuted
         )

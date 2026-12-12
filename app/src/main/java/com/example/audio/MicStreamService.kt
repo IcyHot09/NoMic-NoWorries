@@ -37,6 +37,7 @@ import com.example.model.StreamConfig
 import com.example.model.StreamStatus
 import com.example.model.StreamTelemetry
 import java.net.InetSocketAddress
+import java.net.PortUnreachableException
 import java.net.StandardSocketOptions
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -83,7 +84,8 @@ class MicStreamService : Service() {
 
     override fun onDestroy() {
         stopInternalResources()
-        if (StreamSessionState.telemetry.value.status != StreamStatus.ERROR) {
+        val current = StreamSessionState.telemetry.value
+        if (current.status != StreamStatus.ERROR && current.autoShutdownMessage == null) {
             StreamSessionState.resetToStandby()
         }
         super.onDestroy()
@@ -153,7 +155,7 @@ class MicStreamService : Service() {
         workerThread = Thread({
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
             runZeroCopyCaptureLoop(config, endpointLabel)
-        }, "RawMic-ZeroCopyEngine").apply {
+        }, "NoMic-ZeroCopyEngine").apply {
             isDaemon = true
             start()
         }
@@ -211,12 +213,12 @@ class MicStreamService : Service() {
             val samplesPerPacket = config.samplesPerPacket.coerceIn(64, 256)
             val isUnprocessed = captureSetup.sourceLabel == AudioSourceOption.UNPROCESSED.label
 
-            // Connected NIO DatagramChannel with WMM AC_VO (DSCP EF 0xB8) QoS priority
+            // Connected NIO DatagramChannel (non-blocking for zero-stall writes + ACK reads)
             when (config.outputMode) {
                 OutputMode.VBAN_WIFI, OutputMode.RMIC_STUDIO_WIFI -> {
                     val targetPort = config.port.coerceIn(1024, 65535)
                     udpChannel = DatagramChannel.open().apply {
-                        configureBlocking(true)
+                        configureBlocking(false)
                         runCatching { setOption(StandardSocketOptions.IP_TOS, 0xB8) }
                         runCatching { setOption(StandardSocketOptions.SO_SNDBUF, 32768) }
                         connect(InetSocketAddress(config.targetIp.trim(), targetPort))
@@ -270,7 +272,7 @@ class MicStreamService : Service() {
             }
 
             // Pre-stamp invariant header bytes ONCE outside the hot loop!
-            val streamNameBytes = config.streamName.take(16).ifBlank { "RawMic" }.toByteArray(Charsets.US_ASCII)
+            val streamNameBytes = config.streamName.take(16).ifBlank { "NoMic" }.toByteArray(Charsets.US_ASCII)
             when (config.outputMode) {
                 OutputMode.VBAN_WIFI -> PacketFramers.initVbanHeaderDirect(
                     dest = packetDirectBuf,
@@ -299,12 +301,21 @@ class MicStreamService : Service() {
             }
 
             val meterScratch = PacketFramers.MeterScratch(actualChannels.coerceAtLeast(2))
+            val ackScratchBuf = ByteBuffer.allocateDirect(32)
             val startNs = System.nanoTime()
             var frameCounter = 0
             var packetsSent = 0L
             var packetsDropped = 0L
             var lastMeterPushNs = startNs
-            var lastStatsPushNs = startNs
+            var lastWatchdogTickNs = startNs
+            var lastWifiCheckNs = startNs
+            var lastAckNs = 0L
+            var lastPortUnreachableNs = 0L
+            var lastIoErrorNs = 0L
+            var wifiUp = true
+            var idleDisconnectSeconds = 0L
+            var autoShutdownTriggered = false
+            val autoShutdownLimitSec = config.autoShutdownMinutes.coerceAtLeast(0) * 60L
             val bitrateKbps = ((actualRate.toLong() * actualChannels * actualBitDepth.bytesPerSample * 8L) / 1000L).toInt()
             val frameDurationMs = (samplesPerPacket.toFloat() / actualRate.toFloat()) * 1000f
 
@@ -320,8 +331,11 @@ class MicStreamService : Service() {
                     activeSamplesPerPacket = samplesPerPacket,
                     fallbackNotice = captureSetup.fallbackNotice,
                     errorMessage = null,
+                    autoShutdownMessage = null,
                     currentBitrateKbps = bitrateKbps,
-                    packetIntervalMs = frameDurationMs
+                    packetIntervalMs = frameDurationMs,
+                    isPcConnected = config.outputMode == OutputMode.WIRED_LINE_OUT,
+                    idleDisconnectSeconds = 0L
                 )
             }
 
@@ -366,7 +380,11 @@ class MicStreamService : Service() {
                         try {
                             udpChannel!!.write(packetDirectBuf)
                             packetsSent++
+                        } catch (_: PortUnreachableException) {
+                            lastPortUnreachableNs = System.nanoTime()
+                            packetsDropped++
                         } catch (_: Exception) {
+                            lastIoErrorNs = System.nanoTime()
                             packetsDropped++
                         }
                     }
@@ -378,7 +396,11 @@ class MicStreamService : Service() {
                         try {
                             udpChannel!!.write(packetDirectBuf)
                             packetsSent++
+                        } catch (_: PortUnreachableException) {
+                            lastPortUnreachableNs = System.nanoTime()
+                            packetsDropped++
                         } catch (_: Exception) {
+                            lastIoErrorNs = System.nanoTime()
                             packetsDropped++
                         }
                     }
@@ -399,47 +421,110 @@ class MicStreamService : Service() {
                     }
                 }
 
-                // Decoupled UI updates:
-                // - Fast meter stream (~30 Hz) ONLY when screen is ON (skipped completely when screen off!)
-                // - Slow telemetry counters (1 Hz) so main UI never recomposes unnecessarily
                 val nowNs = System.nanoTime()
-                if (StreamSessionState.isUiForegrounded.get()) {
-                    if (nowNs - lastMeterPushNs >= 33_000_000L) {
-                        lastMeterPushNs = nowNs
-                        if (StreamSessionState.clipResetRequested.compareAndSet(true, false)) {
-                            meterScratch.resetClip()
-                        }
-                        PacketFramers.computeMetersDirect(
-                            buf = packetDirectBuf,
-                            offset = headerBytes,
-                            lengthBytes = actualOutPayloadBytes,
-                            channels = actualChannels,
-                            bitDepth = actualBitDepth,
-                            scratch = meterScratch
-                        )
-                        StreamSessionState.publishMeters(
-                            ch1PeakDb = meterScratch.peakDb[0],
-                            ch2PeakDb = if (actualChannels >= 2) meterScratch.peakDb[1] else meterScratch.peakDb[0],
-                            ch1RmsDb = meterScratch.rmsDb[0],
-                            ch2RmsDb = if (actualChannels >= 2) meterScratch.rmsDb[1] else meterScratch.rmsDb[0],
-                            ch1Clip = meterScratch.clipped[0],
-                            ch2Clip = if (actualChannels >= 2) meterScratch.clipped[1] else false
-                        )
+
+                // Fast 30Hz meter scan ONLY when UI is visible (zero extra CPU when screen is off)
+                val uiVisible = StreamSessionState.isUiForegrounded.get()
+                if (uiVisible && nowNs - lastMeterPushNs >= 33_000_000L) {
+                    lastMeterPushNs = nowNs
+                    if (StreamSessionState.clipResetRequested.compareAndSet(true, false)) {
+                        meterScratch.resetClip()
                     }
-                    if (nowNs - lastStatsPushNs >= 1_000_000_000L) {
-                        lastStatsPushNs = nowNs
-                        val uptimeSec = (nowNs - startNs) / 1_000_000_000L
-                        StreamSessionState.updateTelemetry {
-                            it.copy(
-                                packetsSent = packetsSent,
-                                packetsDropped = packetsDropped,
-                                uptimeSeconds = uptimeSec,
-                                connectedWebClients = connectedWebClients.get(),
-                                isMeteringSuspended = false
-                            )
+                    PacketFramers.computeMetersDirect(
+                        buf = packetDirectBuf,
+                        offset = headerBytes,
+                        lengthBytes = actualOutPayloadBytes,
+                        channels = actualChannels,
+                        bitDepth = actualBitDepth,
+                        scratch = meterScratch
+                    )
+                    StreamSessionState.publishMeters(
+                        ch1PeakDb = meterScratch.peakDb[0],
+                        ch2PeakDb = if (actualChannels >= 2) meterScratch.peakDb[1] else meterScratch.peakDb[0],
+                        ch1RmsDb = meterScratch.rmsDb[0],
+                        ch2RmsDb = if (actualChannels >= 2) meterScratch.rmsDb[1] else meterScratch.rmsDb[0],
+                        ch1Clip = meterScratch.clipped[0],
+                        ch2Clip = if (actualChannels >= 2) meterScratch.clipped[1] else false
+                    )
+                }
+
+                // 1Hz PC connection watchdog & auto-shutdown check (runs even when screen is OFF!)
+                if (nowNs - lastWatchdogTickNs >= 1_000_000_000L) {
+                    val elapsedSec = ((nowNs - lastWatchdogTickNs) / 1_000_000_000L).coerceAtLeast(1L)
+                    lastWatchdogTickNs = nowNs
+
+                    // Non-blocking drain of RMIC_ACK heartbeat packets from PC Python receiver
+                    if (config.outputMode == OutputMode.RMIC_STUDIO_WIFI && udpChannel != null) {
+                        try {
+                            while (true) {
+                                ackScratchBuf.clear()
+                                val n = udpChannel.read(ackScratchBuf)
+                                if (n > 0) {
+                                    lastAckNs = nowNs
+                                } else {
+                                    break
+                                }
+                            }
+                        } catch (_: PortUnreachableException) {
+                            lastPortUnreachableNs = nowNs
+                        } catch (_: Exception) {
+                            // Ignore transient read errors
                         }
+                    }
+
+                    // Check Wi-Fi presence every 10s on wireless modes
+                    if (config.outputMode != OutputMode.WIRED_LINE_OUT &&
+                        nowNs - lastWifiCheckNs >= 10_000_000_000L
+                    ) {
+                        lastWifiCheckNs = nowNs
+                        wifiUp = HardwareMicProber.findLocalWifiIpv4() != null
+                    }
+
+                    val recentPortUnreachable = lastPortUnreachableNs > 0L && (nowNs - lastPortUnreachableNs) < 12_000_000_000L
+                    val recentIoError = lastIoErrorNs > 0L && (nowNs - lastIoErrorNs) < 12_000_000_000L
+
+                    val pcConnected = when (config.outputMode) {
+                        OutputMode.WEB_OBS_LINK -> wifiUp && connectedWebClients.get() > 0
+                        OutputMode.RMIC_STUDIO_WIFI -> {
+                            wifiUp && !recentPortUnreachable && !recentIoError &&
+                                lastAckNs > 0L && (nowNs - lastAckNs) < 15_000_000_000L
+                        }
+                        OutputMode.VBAN_WIFI -> wifiUp && !recentPortUnreachable && !recentIoError
+                        OutputMode.WIRED_LINE_OUT -> true
+                    }
+
+                    if (pcConnected) {
+                        idleDisconnectSeconds = 0L
+                    } else if (autoShutdownLimitSec > 0L) {
+                        idleDisconnectSeconds += elapsedSec
+                        if (idleDisconnectSeconds >= autoShutdownLimitSec) {
+                            autoShutdownTriggered = true
+                            isStreaming.set(false)
+                            break
+                        }
+                    }
+
+                    val uptimeSec = (nowNs - startNs) / 1_000_000_000L
+                    StreamSessionState.updateTelemetry {
+                        it.copy(
+                            packetsSent = packetsSent,
+                            packetsDropped = packetsDropped,
+                            uptimeSeconds = uptimeSec,
+                            connectedWebClients = connectedWebClients.get(),
+                            isMeteringSuspended = !uiVisible,
+                            isPcConnected = pcConnected,
+                            idleDisconnectSeconds = idleDisconnectSeconds
+                        )
                     }
                 }
+            }
+
+            if (autoShutdownTriggered) {
+                StreamSessionState.triggerAutoShutdown(
+                    "Auto-shutdown: no PC connected for ${config.autoShutdownMinutes}m"
+                )
+                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                stopSelf()
             }
         } catch (e: Exception) {
             if (isStreaming.get()) {
@@ -669,7 +754,7 @@ class MicStreamService : Service() {
     @Suppress("DEPRECATION")
     private fun acquireLocks(mode: OutputMode) {
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "RawMicLink::AudioPassthrough").apply {
+        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "NoMicNoWorries::AudioPassthrough").apply {
             setReferenceCounted(false)
             acquire(8 * 60 * 60 * 1000L)
         }
@@ -681,7 +766,7 @@ class MicStreamService : Service() {
             } else {
                 WifiManager.WIFI_MODE_FULL_HIGH_PERF
             }
-            wifiLock = wm.createWifiLock(lockMode, "RawMicLink::LowLatencyWifi").apply {
+            wifiLock = wm.createWifiLock(lockMode, "NoMicNoWorries::LowLatencyWifi").apply {
                 setReferenceCounted(false)
                 acquire()
             }
@@ -736,7 +821,7 @@ class MicStreamService : Service() {
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle("RawMic Link · ON AIR ($modeTitle)")
+            .setContentTitle("NoMic NoWorries · ON AIR ($modeTitle)")
             .setContentText(endpoint)
             .setOngoing(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
@@ -768,18 +853,19 @@ class MicStreamService : Service() {
             outputMode = mode,
             targetIp = intent.getStringExtra(EXTRA_TARGET_IP) ?: "192.168.1.100",
             port = intent.getIntExtra(EXTRA_PORT, mode.defaultPort),
-            streamName = intent.getStringExtra(EXTRA_STREAM_NAME) ?: "RawMic",
+            streamName = intent.getStringExtra(EXTRA_STREAM_NAME) ?: "NoMic",
             audioSource = source,
             channelMode = chMode,
             sampleRateHz = intent.getIntExtra(EXTRA_SAMPLE_RATE, 48000),
             bitDepth = bitDepth,
             samplesPerPacket = intent.getIntExtra(EXTRA_SAMPLES_PER_PACKET, 128),
-            preferredInputDeviceId = deviceId
+            preferredInputDeviceId = deviceId,
+            autoShutdownMinutes = intent.getIntExtra(EXTRA_AUTO_SHUTDOWN_MINUTES, 30)
         )
     }
 
     companion object {
-        private const val CHANNEL_ID = "rawmic_link_stream_channel"
+        private const val CHANNEL_ID = "nomic_noworries_stream_channel"
         private const val NOTIFICATION_ID = 4801
 
         const val ACTION_START = "com.example.audio.ACTION_START"
@@ -795,6 +881,7 @@ class MicStreamService : Service() {
         private const val EXTRA_BIT_DEPTH = "extra_bit_depth"
         private const val EXTRA_SAMPLES_PER_PACKET = "extra_samples_per_packet"
         private const val EXTRA_DEVICE_ID = "extra_device_id"
+        private const val EXTRA_AUTO_SHUTDOWN_MINUTES = "extra_auto_shutdown_minutes"
 
         fun createStartIntent(context: Context, config: StreamConfig): Intent {
             return Intent(context, MicStreamService::class.java).apply {
@@ -809,6 +896,7 @@ class MicStreamService : Service() {
                 putExtra(EXTRA_BIT_DEPTH, config.bitDepth.name)
                 putExtra(EXTRA_SAMPLES_PER_PACKET, config.samplesPerPacket)
                 putExtra(EXTRA_DEVICE_ID, config.preferredInputDeviceId ?: -1)
+                putExtra(EXTRA_AUTO_SHUTDOWN_MINUTES, config.autoShutdownMinutes)
             }
         }
     }

@@ -88,7 +88,7 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
                 it.copy(
                     targetIp = ip.trim(),
                     port = parsedPort,
-                    streamName = streamName.trim().take(16).ifBlank { "RawMic" }
+                    streamName = streamName.trim().take(16).ifBlank { "NoMic" }
                 )
             }
         }
@@ -171,6 +171,10 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
         updateAndRestartIfLive { it.copy(preferredInputDeviceId = deviceId) }
     }
 
+    fun selectAutoShutdownMinutes(minutes: Int) {
+        updateAndRestartIfLive { it.copy(autoShutdownMinutes = minutes.coerceAtLeast(0)) }
+    }
+
     private fun updateAndRestartIfLive(transform: (StreamConfig) -> StreamConfig) {
         viewModelScope.launch {
             val next = transform(config.value)
@@ -250,7 +254,7 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
                     val startNs = System.nanoTime()
                     val addr = InetAddress.getByName(ip)
                     val reachable = addr.isReachable(1200)
-                    val msg = "RAWMIC_PING".toByteArray(Charsets.US_ASCII)
+                    val msg = "NOMIC_PING".toByteArray(Charsets.US_ASCII)
                     DatagramSocket().use { sock ->
                         sock.send(DatagramPacket(msg, msg.size, addr, port))
                     }
@@ -274,7 +278,7 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
         return runCatching {
             val ctx = getApplication<Application>()
             val exportDir = File(ctx.cacheDir, "exports").apply { mkdirs() }
-            val file = File(exportDir, "rawmic_pc_studio.py")
+            val file = File(exportDir, "nomic_pc_studio.py")
             file.writeText(generatePcScript(), Charsets.UTF_8)
             FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
         }.getOrNull()

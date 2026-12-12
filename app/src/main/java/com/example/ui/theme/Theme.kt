@@ -7,7 +7,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.unit.dp
 
-private val RawMicDarkColorScheme = darkColorScheme(
+private val NoMicDarkColorScheme = darkColorScheme(
     primary = SignalEmerald,
     onPrimary = ObsidianChassis,
     primaryContainer = SignalEmeraldDark,
@@ -48,11 +48,11 @@ private val StudioShapes = Shapes(
 )
 
 @Composable
-fun RawMicLinkTheme(
+fun NoMicNoWorriesTheme(
     content: @Composable () -> Unit
 ) {
     MaterialTheme(
-        colorScheme = RawMicDarkColorScheme,
+        colorScheme = NoMicDarkColorScheme,
         typography = StudioTypography,
         shapes = StudioShapes,
         content = content

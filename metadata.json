@@ -1,5 +1,5 @@
 {
-  "name": "RawMic Link",
+  "name": "NoMic NoWorries",
   "description": "Zero-load Android studio multi-mic Wi-Fi passthrough console with VBAN, RMIC raw UDP, Zero-Install Web/OBS Link, Wired Line-Out, and exportable PC dual-mic noise cancellation script.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
