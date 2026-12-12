@@ -1,0 +1,23 @@
+<resources>
+    <string name="app_name">RawMic Link</string>
+    <string name="nav_console">Console</string>
+    <string name="nav_mic_array">Mic Array</string>
+    <string name="nav_pc_link">PC Link</string>
+    <string name="status_on_air">ON AIR</string>
+    <string name="status_standby">STANDBY</string>
+    <string name="status_starting">ARMING</string>
+    <string name="status_error">FAULT</string>
+    <string name="action_go_live">GO ON AIR</string>
+    <string name="action_stop_stream">STOP LINK</string>
+    <string name="action_copy_script">Copy Script</string>
+    <string name="action_export_script">Share .py File</string>
+    <string name="action_copy_url">Copy URL</string>
+    <string name="action_reprobe">Re-Probe Mics</string>
+    <string name="action_test_ping">Test UDP Ping</string>
+    <string name="notification_channel_name">RawMic Audio Link</string>
+    <string name="notification_channel_desc">Keeps raw studio microphone passthrough active while screen is off</string>
+    <string name="notification_stop_action">Stop Stream</string>
+    <string name="permission_mic_title">Microphone Access Required</string>
+    <string name="permission_mic_body">RawMic Link needs microphone permission to capture unprocessed multi-mic audio and stream it directly to your Windows PC.</string>
+    <string name="permission_grant">Grant Access</string>
+</resources>
