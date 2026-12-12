@@ -36,13 +36,25 @@ import com.example.model.OutputMode
 import com.example.model.StreamConfig
 import com.example.model.StreamStatus
 import com.example.model.StreamTelemetry
-import java.net.DatagramPacket
-import java.net.DatagramSocket
-import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.StandardSocketOptions
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.channels.DatagramChannel
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
+/**
+ * Ultra-optimized zero-copy foreground audio passthrough service.
+ *
+ * Key optimizations:
+ * 1. Single off-heap Direct ByteBuffer shared between AudioRecord.read() (payload slice)
+ *    and connected NIO DatagramChannel.write() — zero Java heap copies per packet.
+ * 2. Connected UDP DatagramChannel with DSCP EF (0xB8 -> Wi-Fi WMM AC_VO priority) skips
+ *    per-packet kernel routing lookups.
+ * 3. Pre-stamped VBAN/RMIC headers: hot loop writes only 4 bytes (VBAN) or 8 bytes (RMIC).
+ * 4. Decoupled 30Hz Canvas meter stream vs 1Hz telemetry counter; zero work when screen is off.
+ */
 class MicStreamService : Service() {
 
     private val isStreaming = AtomicBoolean(false)
@@ -84,14 +96,13 @@ class MicStreamService : Service() {
             StreamSessionState.updateTelemetry {
                 it.copy(
                     status = StreamStatus.ERROR,
-                    errorMessage = "Microphone permission not granted."
+                    errorMessage = "Microphone permission required."
                 )
             }
             stopSelf()
             return
         }
 
-        // Stop any existing stream before restarting cleanly
         if (isStreaming.get()) {
             stopInternalResources()
         }
@@ -115,7 +126,7 @@ class MicStreamService : Service() {
             StreamSessionState.updateTelemetry {
                 it.copy(
                     status = StreamStatus.ERROR,
-                    errorMessage = "Failed to start foreground microphone service: ${e.message}"
+                    errorMessage = "Foreground service failed: ${e.message}"
                 )
             }
             stopSelf()
@@ -141,8 +152,8 @@ class MicStreamService : Service() {
 
         workerThread = Thread({
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
-            runCaptureAndDispatchLoop(config, endpointLabel)
-        }, "RawMic-AudioEngine").apply {
+            runZeroCopyCaptureLoop(config, endpointLabel)
+        }, "RawMic-ZeroCopyEngine").apply {
             isDaemon = true
             start()
         }
@@ -167,18 +178,17 @@ class MicStreamService : Service() {
     }
 
     @SuppressLint("MissingPermission")
-    private fun runCaptureAndDispatchLoop(config: StreamConfig, endpointLabel: String) {
+    private fun runZeroCopyCaptureLoop(config: StreamConfig, endpointLabel: String) {
         val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         var audioRecord: AudioRecord? = null
-        var udpSocket: DatagramSocket? = null
+        var udpChannel: DatagramChannel? = null
         var audioTrack: AudioTrack? = null
 
         try {
-            // 1. Validate Wired Line-Out safety before opening mic
             val wiredOutputDevice: AudioDeviceInfo? = if (config.outputMode == OutputMode.WIRED_LINE_OUT) {
                 val found = HardwareMicProber.findWiredOutputDevice(audioManager)
                 if (found == null) {
-                    failStream("No wired 3.5mm or USB-C DAC detected. Plug in a cable to prevent loudspeaker feedback.")
+                    failStream("Plug in a 3.5mm or USB-C DAC cable first.")
                     return
                 }
                 registerWiredDisconnectGuard(audioManager, found.id)
@@ -187,10 +197,9 @@ class MicStreamService : Service() {
                 null
             }
 
-            // 2. Open AudioRecord via graceful HAL fallback ladder
             val captureSetup = openAudioRecordWithFallback(config, audioManager)
             if (captureSetup == null) {
-                failStream("Unable to initialize Android AudioRecord on this device HAL.")
+                failStream("Audio HAL failed to open microphone.")
                 return
             }
             audioRecord = captureSetup.record
@@ -202,16 +211,15 @@ class MicStreamService : Service() {
             val samplesPerPacket = config.samplesPerPacket.coerceIn(64, 256)
             val isUnprocessed = captureSetup.sourceLabel == AudioSourceOption.UNPROCESSED.label
 
-            // 3. Configure active output sink
-            var targetAddress: InetAddress? = null
-            var targetPort = config.port
+            // Connected NIO DatagramChannel with WMM AC_VO (DSCP EF 0xB8) QoS priority
             when (config.outputMode) {
                 OutputMode.VBAN_WIFI, OutputMode.RMIC_STUDIO_WIFI -> {
-                    targetAddress = InetAddress.getByName(config.targetIp.trim())
-                    targetPort = config.port.coerceIn(1024, 65535)
-                    udpSocket = DatagramSocket().apply {
-                        trafficClass = 0xB8 // DSCP EF (Expedited Forwarding for real-time audio)
-                        sendBufferSize = 65536
+                    val targetPort = config.port.coerceIn(1024, 65535)
+                    udpChannel = DatagramChannel.open().apply {
+                        configureBlocking(true)
+                        runCatching { setOption(StandardSocketOptions.IP_TOS, 0xB8) }
+                        runCatching { setOption(StandardSocketOptions.SO_SNDBUF, 32768) }
+                        connect(InetSocketAddress(config.targetIp.trim(), targetPort))
                     }
                 }
                 OutputMode.WEB_OBS_LINK -> {
@@ -232,35 +240,71 @@ class MicStreamService : Service() {
                 }
             }
 
-            // 4. Pre-allocate zero-GC buffers
-            val captureBytesPerSample = if (captureEncoding == AudioFormat.ENCODING_PCM_FLOAT) 4 else 2
-            val readPayloadBytes = samplesPerPacket * actualChannels * captureBytesPerSample
-            val directCaptureBuf = ByteBuffer.allocateDirect(readPayloadBytes)
-
             val headerBytes = when (config.outputMode) {
                 OutputMode.VBAN_WIFI -> PacketFramers.VBAN_HEADER_SIZE
                 OutputMode.RMIC_STUDIO_WIFI -> PacketFramers.RMIC_HEADER_SIZE
                 OutputMode.WEB_OBS_LINK -> PacketFramers.WEB_HEADER_SIZE
                 OutputMode.WIRED_LINE_OUT -> 0
             }
-            val outputPayloadBytes = samplesPerPacket * actualChannels * actualBitDepth.bytesPerSample
-            val packetBuffer = ByteArray(headerBytes + outputPayloadBytes)
-            val streamNameBytes = config.streamName.take(16).ifBlank { "RawMic" }.toByteArray(Charsets.US_ASCII)
-            val datagramPacket = if (targetAddress != null) {
-                DatagramPacket(packetBuffer, packetBuffer.size, targetAddress, targetPort)
+
+            val captureBytesPerSample = if (captureEncoding == AudioFormat.ENCODING_PCM_FLOAT) 4 else 2
+            val readPayloadBytes = samplesPerPacket * actualChannels * captureBytesPerSample
+            val outPayloadBytes = samplesPerPacket * actualChannels * actualBitDepth.bytesPerSample
+            val needsPack24 = actualBitDepth == BitDepthOption.PCM_24_PACKED &&
+                captureEncoding == AudioFormat.ENCODING_PCM_FLOAT
+
+            // Single off-heap Direct ByteBuffer for header + payload (zero heap copy!)
+            val packetDirectBuf = ByteBuffer.allocateDirect(headerBytes + maxOf(readPayloadBytes, outPayloadBytes))
+                .order(ByteOrder.LITTLE_ENDIAN)
+
+            // Direct slice pointing right after headerBytes so AudioRecord writes straight into packet payload
+            packetDirectBuf.position(headerBytes)
+            val payloadSlice = packetDirectBuf.slice().order(ByteOrder.LITTLE_ENDIAN)
+            packetDirectBuf.position(0)
+
+            // Only allocated if packing 32-bit float -> 24-bit int
+            val floatScratchBuf = if (needsPack24) {
+                ByteBuffer.allocateDirect(readPayloadBytes).order(ByteOrder.LITTLE_ENDIAN)
             } else {
                 null
             }
 
-            val peakDb = FloatArray(actualChannels.coerceAtLeast(2)) { -60f }
-            val rmsDb = FloatArray(actualChannels.coerceAtLeast(2)) { -60f }
-            val clipped = BooleanArray(actualChannels.coerceAtLeast(2)) { false }
+            // Pre-stamp invariant header bytes ONCE outside the hot loop!
+            val streamNameBytes = config.streamName.take(16).ifBlank { "RawMic" }.toByteArray(Charsets.US_ASCII)
+            when (config.outputMode) {
+                OutputMode.VBAN_WIFI -> PacketFramers.initVbanHeaderDirect(
+                    dest = packetDirectBuf,
+                    sampleRateHz = actualRate,
+                    samplesPerFrame = samplesPerPacket,
+                    channels = actualChannels,
+                    bitDepth = actualBitDepth,
+                    streamNameBytes = streamNameBytes
+                )
+                OutputMode.RMIC_STUDIO_WIFI -> PacketFramers.initRmicHeaderDirect(
+                    dest = packetDirectBuf,
+                    sampleRateHz = actualRate,
+                    samplesPerFrame = samplesPerPacket,
+                    channels = actualChannels,
+                    bitDepth = actualBitDepth,
+                    isUnprocessed = isUnprocessed
+                )
+                OutputMode.WEB_OBS_LINK -> PacketFramers.initWebHeaderDirect(
+                    dest = packetDirectBuf,
+                    sampleRateHz = actualRate,
+                    samplesPerFrame = samplesPerPacket,
+                    channels = actualChannels,
+                    bitDepth = actualBitDepth
+                )
+                OutputMode.WIRED_LINE_OUT -> Unit
+            }
 
+            val meterScratch = PacketFramers.MeterScratch(actualChannels.coerceAtLeast(2))
             val startNs = System.nanoTime()
             var frameCounter = 0
             var packetsSent = 0L
             var packetsDropped = 0L
-            var lastUiPushNs = startNs
+            var lastMeterPushNs = startNs
+            var lastStatsPushNs = startNs
             val bitrateKbps = ((actualRate.toLong() * actualChannels * actualBitDepth.bytesPerSample * 8L) / 1000L).toInt()
             val frameDurationMs = (samplesPerPacket.toFloat() / actualRate.toFloat()) * 1000f
 
@@ -277,62 +321,50 @@ class MicStreamService : Service() {
                     fallbackNotice = captureSetup.fallbackNotice,
                     errorMessage = null,
                     currentBitrateKbps = bitrateKbps,
-                    packetIntervalMs = frameDurationMs,
-                    channelPeakDb = List(actualChannels.coerceAtLeast(2)) { -60f },
-                    channelRmsDb = List(actualChannels.coerceAtLeast(2)) { -60f },
-                    channelClipped = List(actualChannels.coerceAtLeast(2)) { false }
+                    packetIntervalMs = frameDurationMs
                 )
             }
 
             audioRecord.startRecording()
 
-            // 5. Tight real-time zero-DSP passthrough hot loop
+            // === ULTRA-TIGHT ZERO-COPY HOT LOOP ===
             while (isStreaming.get()) {
-                directCaptureBuf.clear()
-                val readBytes = audioRecord.read(
-                    directCaptureBuf,
-                    readPayloadBytes,
-                    AudioRecord.READ_BLOCKING
-                )
-                if (readBytes <= 0) {
-                    packetsDropped++
-                    continue
-                }
-
-                // Move / pack captured bytes directly into output payload slice
-                val actualOutPayloadBytes: Int = if (actualBitDepth == BitDepthOption.PCM_24_PACKED &&
-                    captureEncoding == AudioFormat.ENCODING_PCM_FLOAT
-                ) {
-                    val sampleTotal = readBytes / 4
-                    PacketFramers.packFloatToInt24LE(
-                        src = directCaptureBuf,
-                        sampleCountTotal = sampleTotal,
-                        dest = packetBuffer,
+                val actualOutPayloadBytes: Int
+                if (needsPack24) {
+                    val fBuf = floatScratchBuf!!
+                    fBuf.clear()
+                    val readBytes = audioRecord.read(fBuf, readPayloadBytes, AudioRecord.READ_BLOCKING)
+                    if (readBytes <= 0) {
+                        packetsDropped++
+                        continue
+                    }
+                    actualOutPayloadBytes = PacketFramers.packFloatToInt24Direct(
+                        src = fBuf,
+                        sampleCountTotal = readBytes ushr 2,
+                        dest = packetDirectBuf,
                         destOffset = headerBytes
                     )
                 } else {
-                    directCaptureBuf.position(0)
-                    directCaptureBuf.get(packetBuffer, headerBytes, readBytes)
-                    readBytes
+                    payloadSlice.clear()
+                    val readBytes = audioRecord.read(payloadSlice, readPayloadBytes, AudioRecord.READ_BLOCKING)
+                    if (readBytes <= 0) {
+                        packetsDropped++
+                        continue
+                    }
+                    actualOutPayloadBytes = readBytes
                 }
 
-                val samplesInThisPacket = actualOutPayloadBytes / (actualChannels * actualBitDepth.bytesPerSample)
-                if (samplesInThisPacket <= 0) continue
+                val samplesInPacket = actualOutPayloadBytes / (actualChannels * actualBitDepth.bytesPerSample)
+                if (samplesInPacket <= 0) continue
+                val totalPacketLen = headerBytes + actualOutPayloadBytes
 
                 when (config.outputMode) {
                     OutputMode.VBAN_WIFI -> {
-                        PacketFramers.writeVbanHeader(
-                            dest = packetBuffer,
-                            sampleRateHz = actualRate,
-                            samplesPerFrame = samplesInThisPacket,
-                            channels = actualChannels,
-                            bitDepth = actualBitDepth,
-                            streamNameBytes = streamNameBytes,
-                            frameCounter = frameCounter++
-                        )
+                        PacketFramers.stampVbanCounterDirect(packetDirectBuf, samplesInPacket, frameCounter++)
+                        packetDirectBuf.position(0)
+                        packetDirectBuf.limit(totalPacketLen)
                         try {
-                            datagramPacket!!.length = headerBytes + actualOutPayloadBytes
-                            udpSocket!!.send(datagramPacket)
+                            udpChannel!!.write(packetDirectBuf)
                             packetsSent++
                         } catch (_: Exception) {
                             packetsDropped++
@@ -340,99 +372,85 @@ class MicStreamService : Service() {
                     }
                     OutputMode.RMIC_STUDIO_WIFI -> {
                         val tsUs = ((System.nanoTime() - startNs) / 1000L).toInt()
-                        PacketFramers.writeRmicHeader(
-                            dest = packetBuffer,
-                            sampleRateHz = actualRate,
-                            samplesPerFrame = samplesInThisPacket,
-                            channels = actualChannels,
-                            bitDepth = actualBitDepth,
-                            isUnprocessed = isUnprocessed,
-                            sequenceNumber = frameCounter++,
-                            timestampUs = tsUs
-                        )
+                        PacketFramers.stampRmicCounterDirect(packetDirectBuf, samplesInPacket, frameCounter++, tsUs)
+                        packetDirectBuf.position(0)
+                        packetDirectBuf.limit(totalPacketLen)
                         try {
-                            datagramPacket!!.length = headerBytes + actualOutPayloadBytes
-                            udpSocket!!.send(datagramPacket)
+                            udpChannel!!.write(packetDirectBuf)
                             packetsSent++
                         } catch (_: Exception) {
                             packetsDropped++
                         }
                     }
                     OutputMode.WEB_OBS_LINK -> {
-                        PacketFramers.writeWebFrameHeader(
-                            dest = packetBuffer,
-                            sampleRateHz = actualRate,
-                            samplesPerFrame = samplesInThisPacket,
-                            channels = actualChannels,
-                            bitDepth = actualBitDepth,
-                            sequenceNumber = frameCounter++
-                        )
-                        webServer?.broadcastBinaryFrame(packetBuffer, headerBytes + actualOutPayloadBytes)
+                        if (connectedWebClients.get() > 0) {
+                            PacketFramers.stampWebCounterDirect(packetDirectBuf, samplesInPacket, frameCounter++)
+                            webServer?.broadcastDirectFrame(packetDirectBuf, totalPacketLen)
+                        } else {
+                            frameCounter++
+                        }
                         packetsSent++
                     }
                     OutputMode.WIRED_LINE_OUT -> {
-                        directCaptureBuf.position(0)
-                        directCaptureBuf.limit(readBytes)
-                        val written = audioTrack!!.write(
-                            directCaptureBuf,
-                            readBytes,
-                            AudioTrack.WRITE_BLOCKING
-                        )
+                        payloadSlice.position(0)
+                        payloadSlice.limit(actualOutPayloadBytes)
+                        val written = audioTrack!!.write(payloadSlice, actualOutPayloadBytes, AudioTrack.WRITE_BLOCKING)
                         if (written > 0) packetsSent++ else packetsDropped++
                     }
                 }
 
-                // Throttled UI telemetry push (~30 Hz) ONLY when UI is foregrounded.
-                // When screen is off / backgrounded, skip peak scanning completely (zero extra CPU).
+                // Decoupled UI updates:
+                // - Fast meter stream (~30 Hz) ONLY when screen is ON (skipped completely when screen off!)
+                // - Slow telemetry counters (1 Hz) so main UI never recomposes unnecessarily
                 val nowNs = System.nanoTime()
-                val uiVisible = StreamSessionState.isUiForegrounded.get()
-                val pushIntervalNs = if (uiVisible) 33_000_000L else 2_000_000_000L
-
-                if (nowNs - lastUiPushNs >= pushIntervalNs) {
-                    lastUiPushNs = nowNs
-                    if (StreamSessionState.clipResetRequested.compareAndSet(true, false)) {
-                        clipped.fill(false)
-                    }
-                    if (uiVisible) {
-                        PacketFramers.computeMeters(
-                            payload = packetBuffer,
+                if (StreamSessionState.isUiForegrounded.get()) {
+                    if (nowNs - lastMeterPushNs >= 33_000_000L) {
+                        lastMeterPushNs = nowNs
+                        if (StreamSessionState.clipResetRequested.compareAndSet(true, false)) {
+                            meterScratch.resetClip()
+                        }
+                        PacketFramers.computeMetersDirect(
+                            buf = packetDirectBuf,
                             offset = headerBytes,
                             lengthBytes = actualOutPayloadBytes,
                             channels = actualChannels,
                             bitDepth = actualBitDepth,
-                            outPeakDb = peakDb,
-                            outRmsDb = rmsDb,
-                            outClipped = clipped
+                            scratch = meterScratch
+                        )
+                        StreamSessionState.publishMeters(
+                            ch1PeakDb = meterScratch.peakDb[0],
+                            ch2PeakDb = if (actualChannels >= 2) meterScratch.peakDb[1] else meterScratch.peakDb[0],
+                            ch1RmsDb = meterScratch.rmsDb[0],
+                            ch2RmsDb = if (actualChannels >= 2) meterScratch.rmsDb[1] else meterScratch.rmsDb[0],
+                            ch1Clip = meterScratch.clipped[0],
+                            ch2Clip = if (actualChannels >= 2) meterScratch.clipped[1] else false
                         )
                     }
-                    val uptimeSec = (nowNs - startNs) / 1_000_000_000L
-                    val peakList = peakDb.toList()
-                    val rmsList = rmsDb.toList()
-                    val clipList = clipped.toList()
-                    StreamSessionState.updateTelemetry {
-                        it.copy(
-                            packetsSent = packetsSent,
-                            packetsDropped = packetsDropped,
-                            uptimeSeconds = uptimeSec,
-                            channelPeakDb = peakList,
-                            channelRmsDb = rmsList,
-                            channelClipped = clipList,
-                            connectedWebClients = connectedWebClients.get(),
-                            isMeteringSuspended = !uiVisible
-                        )
+                    if (nowNs - lastStatsPushNs >= 1_000_000_000L) {
+                        lastStatsPushNs = nowNs
+                        val uptimeSec = (nowNs - startNs) / 1_000_000_000L
+                        StreamSessionState.updateTelemetry {
+                            it.copy(
+                                packetsSent = packetsSent,
+                                packetsDropped = packetsDropped,
+                                uptimeSeconds = uptimeSec,
+                                connectedWebClients = connectedWebClients.get(),
+                                isMeteringSuspended = false
+                            )
+                        }
                     }
                 }
             }
         } catch (e: Exception) {
             if (isStreaming.get()) {
-                failStream("Stream error: ${e.message ?: e.javaClass.simpleName}")
+                failStream("Link fault: ${e.message ?: e.javaClass.simpleName}")
             }
         } finally {
             runCatching { audioRecord?.stop() }
             runCatching { audioRecord?.release() }
             runCatching { audioTrack?.stop() }
             runCatching { audioTrack?.release() }
-            runCatching { udpSocket?.close() }
+            runCatching { udpChannel?.close() }
         }
     }
 
@@ -454,8 +472,10 @@ class MicStreamService : Service() {
         val preferredDevice = config.preferredInputDeviceId?.let { id ->
             audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull { it.id == id }
         }
+        val nativeFrames = audioManager
+            .getProperty(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER)
+            ?.toIntOrNull() ?: 192
 
-        // Wired Line-Out uses direct AudioRecord -> AudioTrack encoding (16-bit or 32-bit float)
         val requestedBitDepth = if (config.outputMode == OutputMode.WIRED_LINE_OUT &&
             config.bitDepth == BitDepthOption.PCM_24_PACKED
         ) {
@@ -466,25 +486,18 @@ class MicStreamService : Service() {
 
         val sourceAttempts = buildList {
             add(config.audioSource)
-            if (config.audioSource != AudioSourceOption.VOICE_RECOGNITION) {
-                add(AudioSourceOption.VOICE_RECOGNITION)
-            }
-            if (config.audioSource != AudioSourceOption.CAMCORDER) {
-                add(AudioSourceOption.CAMCORDER)
-            }
+            if (config.audioSource != AudioSourceOption.VOICE_RECOGNITION) add(AudioSourceOption.VOICE_RECOGNITION)
+            if (config.audioSource != AudioSourceOption.CAMCORDER) add(AudioSourceOption.CAMCORDER)
         }
-
         val channelAttempts = when (config.channelMode) {
             ChannelModeOption.MULTI_MIC_PROBE -> listOf(4, 2, 1)
             ChannelModeOption.DUAL_MIC_STEREO -> listOf(2, 1)
             ChannelModeOption.MONO_PRIMARY -> listOf(1)
         }
-
         val bitDepthAttempts = buildList {
             add(requestedBitDepth)
             if (requestedBitDepth != BitDepthOption.PCM_16) add(BitDepthOption.PCM_16)
         }
-
         val rateAttempts = buildList {
             add(config.sampleRateHz)
             if (config.sampleRateHz != 48000) add(48000)
@@ -492,7 +505,6 @@ class MicStreamService : Service() {
         }
 
         val notes = mutableListOf<String>()
-
         for (source in sourceAttempts) {
             val androidSource = when (source) {
                 AudioSourceOption.UNPROCESSED -> MediaRecorder.AudioSource.UNPROCESSED
@@ -503,8 +515,7 @@ class MicStreamService : Service() {
                 for (bitDepth in bitDepthAttempts) {
                     val captureEncoding = when (bitDepth) {
                         BitDepthOption.PCM_16 -> AudioFormat.ENCODING_PCM_16BIT
-                        BitDepthOption.PCM_24_PACKED -> AudioFormat.ENCODING_PCM_FLOAT
-                        BitDepthOption.PCM_32_FLOAT -> AudioFormat.ENCODING_PCM_FLOAT
+                        BitDepthOption.PCM_24_PACKED, BitDepthOption.PCM_32_FLOAT -> AudioFormat.ENCODING_PCM_FLOAT
                     }
                     for (rate in rateAttempts) {
                         val record = tryBuildAudioRecord(
@@ -512,21 +523,14 @@ class MicStreamService : Service() {
                             sampleRate = rate,
                             channels = channels,
                             encoding = captureEncoding,
+                            nativeFrames = nativeFrames,
                             preferredDevice = preferredDevice
                         )
                         if (record != null) {
-                            if (source != config.audioSource) {
-                                notes.add("HAL fell back from ${config.audioSource.label} to ${source.label}")
-                            }
-                            if (channels != config.channelMode.requestedChannels) {
-                                notes.add("HAL capped channels to ${channels}ch")
-                            }
-                            if (bitDepth != config.bitDepth) {
-                                notes.add("Using ${bitDepth.label}")
-                            }
-                            if (rate != config.sampleRateHz) {
-                                notes.add("Sample rate adjusted to ${rate / 1000}kHz")
-                            }
+                            if (source != config.audioSource) notes.add("HAL -> ${source.label}")
+                            if (channels != config.channelMode.requestedChannels) notes.add("${channels}ch")
+                            if (bitDepth != config.bitDepth) notes.add(bitDepth.label)
+                            if (rate != config.sampleRateHz) notes.add("${rate / 1000}kHz")
                             return CaptureSetup(
                                 record = record,
                                 sourceLabel = source.label,
@@ -550,6 +554,7 @@ class MicStreamService : Service() {
         sampleRate: Int,
         channels: Int,
         encoding: Int,
+        nativeFrames: Int,
         preferredDevice: AudioDeviceInfo?
     ): AudioRecord? {
         return runCatching {
@@ -557,23 +562,24 @@ class MicStreamService : Service() {
                 .setEncoding(encoding)
                 .setSampleRate(sampleRate)
 
-            val minBuf = if (channels > 2) {
-                val indexMask = (1 shl channels) - 1 // e.g. 0x0F for 4 channels
-                formatBuilder.setChannelIndexMask(indexMask)
-                val bytesPerSample = if (encoding == AudioFormat.ENCODING_PCM_FLOAT) 4 else 2
-                maxOf(sampleRate / 25 * channels * bytesPerSample, 8192)
+            val bytesPerFrame = channels * (if (encoding == AudioFormat.ENCODING_PCM_FLOAT) 4 else 2)
+            val burstAlignedBuf = nativeFrames * bytesPerFrame * 4
+
+            val bufSize = if (channels > 2) {
+                formatBuilder.setChannelIndexMask((1 shl channels) - 1)
+                maxOf(burstAlignedBuf, 8192)
             } else {
                 val mask = if (channels == 2) AudioFormat.CHANNEL_IN_STEREO else AudioFormat.CHANNEL_IN_MONO
                 formatBuilder.setChannelMask(mask)
-                val m = AudioRecord.getMinBufferSize(sampleRate, mask, encoding)
-                if (m <= 0) return null
-                maxOf(m * 2, 4096)
+                val minBuf = AudioRecord.getMinBufferSize(sampleRate, mask, encoding)
+                if (minBuf <= 0) return null
+                maxOf(minBuf * 2, burstAlignedBuf)
             }
 
             val record = AudioRecord.Builder()
                 .setAudioSource(androidSource)
                 .setAudioFormat(formatBuilder.build())
-                .setBufferSizeInBytes(minBuf)
+                .setBufferSizeInBytes(bufSize)
                 .build()
 
             if (record.state != AudioRecord.STATE_INITIALIZED) {
@@ -594,8 +600,7 @@ class MicStreamService : Service() {
         wiredDevice: AudioDeviceInfo
     ): AudioTrack {
         val outMask = if (channels >= 2) AudioFormat.CHANNEL_OUT_STEREO else AudioFormat.CHANNEL_OUT_MONO
-        val minBuf = AudioTrack.getMinBufferSize(sampleRateHz, outMask, captureEncoding)
-            .coerceAtLeast(2048)
+        val minBuf = AudioTrack.getMinBufferSize(sampleRateHz, outMask, captureEncoding).coerceAtLeast(2048)
 
         val attrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -617,7 +622,6 @@ class MicStreamService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
         }
-
         return builder.build().apply {
             preferredDevice = wiredDevice
         }
@@ -632,7 +636,7 @@ class MicStreamService : Service() {
                     StreamSessionState.updateTelemetry {
                         it.copy(
                             status = StreamStatus.ERROR,
-                            errorMessage = "Wired cable unplugged — Line-Out stopped immediately to prevent speaker feedback."
+                            errorMessage = "Cable unplugged — stopped to prevent speaker feedback."
                         )
                     }
                     stopSelf()
@@ -667,7 +671,7 @@ class MicStreamService : Service() {
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "RawMicLink::AudioPassthrough").apply {
             setReferenceCounted(false)
-            acquire(8 * 60 * 60 * 1000L) // Up to 8h safety timeout
+            acquire(8 * 60 * 60 * 1000L)
         }
 
         if (mode != OutputMode.WIRED_LINE_OUT) {
@@ -692,13 +696,13 @@ class MicStreamService : Service() {
     }
 
     private fun resolveEndpointLabel(config: StreamConfig): String = when (config.outputMode) {
-        OutputMode.VBAN_WIFI -> "VBAN -> ${config.targetIp}:${config.port} (${config.streamName})"
-        OutputMode.RMIC_STUDIO_WIFI -> "RMIC -> ${config.targetIp}:${config.port}"
+        OutputMode.VBAN_WIFI -> "${config.targetIp}:${config.port}"
+        OutputMode.RMIC_STUDIO_WIFI -> "${config.targetIp}:${config.port}"
         OutputMode.WEB_OBS_LINK -> {
             val ip = HardwareMicProber.findLocalWifiIpv4() ?: "phone-ip"
             "http://$ip:${config.port}"
         }
-        OutputMode.WIRED_LINE_OUT -> "Wired 3.5mm / USB-C DAC"
+        OutputMode.WIRED_LINE_OUT -> "Wired Line-Out"
     }
 
     private fun ensureNotificationChannel() {
@@ -733,7 +737,7 @@ class MicStreamService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle("RawMic Link · ON AIR ($modeTitle)")
-            .setContentText("Screen-off passthrough active · $endpoint")
+            .setContentText(endpoint)
             .setOngoing(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setContentIntent(openIntent)
@@ -805,12 +809,6 @@ class MicStreamService : Service() {
                 putExtra(EXTRA_BIT_DEPTH, config.bitDepth.name)
                 putExtra(EXTRA_SAMPLES_PER_PACKET, config.samplesPerPacket)
                 putExtra(EXTRA_DEVICE_ID, config.preferredInputDeviceId ?: -1)
-            }
-        }
-
-        fun createStopIntent(context: Context): Intent {
-            return Intent(context, MicStreamService::class.java).apply {
-                action = ACTION_STOP
             }
         }
     }

@@ -45,6 +45,8 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
 
     val telemetry: StateFlow<StreamTelemetry> = StreamSessionState.telemetry
 
+    val meters: StateFlow<com.example.audio.LiveMeterSnapshot> = StreamSessionState.meters
+
     private val _probe = MutableStateFlow(HardwareMicProber.probe(application.applicationContext))
     val probe: StateFlow<HardwareMicProbe> = _probe.asStateFlow()
 
