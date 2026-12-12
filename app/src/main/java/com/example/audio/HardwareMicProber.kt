@@ -3,13 +3,25 @@ package com.example.audio
 import android.content.Context
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.media.AudioRecord
 import android.media.MicrophoneInfo
 import android.os.Build
 import com.example.model.DetectedMicCapsule
 import com.example.model.HardwareMicProbe
 import com.example.model.InputAudioDevice
+import com.example.model.MicPhysicalRole
+import com.example.model.PrimaryMicChoice
 import java.net.Inet4Address
 import java.net.NetworkInterface
+
+data class ResolvedChannelRouting(
+    /** permutation[outChannel] = rawHalChannel */
+    val permutation: IntArray,
+    /** Human-readable role per output channel (index 0 = Primary Voice) */
+    val channelLabels: List<String>,
+    /** True when the phone HAL returned a non-bottom mic on Ch0 and we reordered it */
+    val swapCorrected: Boolean
+)
 
 object HardwareMicProber {
 
@@ -64,13 +76,96 @@ object HardwareMicProber {
         return null
     }
 
+    /**
+     * Queries AudioRecord.getActiveMicrophones() (API 28+) AFTER startRecording() to discover
+     * the exact HAL channel-to-physical-capsule mapping, preventing inverted Top/Bottom channels
+     * and enabling 3rd Rear Camera mic awareness.
+     */
+    fun resolveActiveChannelRouting(
+        audioRecord: AudioRecord,
+        actualChannels: Int,
+        preferredPrimary: PrimaryMicChoice
+    ): ResolvedChannelRouting {
+        val identity = IntArray(actualChannels) { it }
+        if (actualChannels <= 1) {
+            return ResolvedChannelRouting(
+                permutation = identity,
+                channelLabels = listOf("CH1: VOICE"),
+                swapCorrected = false
+            )
+        }
+
+        val rawRoles = Array(actualChannels) { idx ->
+            when (idx) {
+                0 -> MicPhysicalRole.BOTTOM_VOICE
+                1 -> MicPhysicalRole.TOP_AMBIENT
+                2 -> MicPhysicalRole.REAR_CAMERA
+                else -> MicPhysicalRole.UNKNOWN
+            }
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val activeMics = runCatching { audioRecord.activeMicrophones }.getOrDefault(emptyList())
+            if (activeMics.isNotEmpty()) {
+                val classified = classifyMicrophones(activeMics)
+                for ((mic, role) in activeMics.zip(classified)) {
+                    val mappings = runCatching { mic.channelMapping }.getOrDefault(emptyList())
+                    for (pair in mappings) {
+                        val chIdx = pair.first
+                        if (chIdx in 0 until actualChannels) {
+                            rawRoles[chIdx] = role
+                        }
+                    }
+                }
+            }
+        }
+
+        // Determine which raw HAL channel should be placed into Output Channel 0 (Primary Voice)
+        val targetRole = when (preferredPrimary) {
+            PrimaryMicChoice.AUTO, PrimaryMicChoice.BOTTOM -> MicPhysicalRole.BOTTOM_VOICE
+            PrimaryMicChoice.TOP -> MicPhysicalRole.TOP_AMBIENT
+            PrimaryMicChoice.REAR_CAM -> MicPhysicalRole.REAR_CAMERA
+        }
+
+        val preferredRawIdx = when (preferredPrimary) {
+            PrimaryMicChoice.TOP -> rawRoles.indexOfFirst { it == MicPhysicalRole.TOP_AMBIENT }
+                .takeIf { it >= 0 } ?: minOf(1, actualChannels - 1)
+            PrimaryMicChoice.REAR_CAM -> rawRoles.indexOfFirst { it == MicPhysicalRole.REAR_CAMERA }
+                .takeIf { it >= 0 } ?: (actualChannels - 1)
+            PrimaryMicChoice.BOTTOM, PrimaryMicChoice.AUTO -> {
+                rawRoles.indexOfFirst { it == targetRole }.takeIf { it >= 0 } ?: 0
+            }
+        }
+
+        val perm = IntArray(actualChannels)
+        perm[0] = preferredRawIdx
+        var outSlot = 1
+        for (rawIdx in 0 until actualChannels) {
+            if (rawIdx != preferredRawIdx && outSlot < actualChannels) {
+                perm[outSlot++] = rawIdx
+            }
+        }
+
+        val labels = (0 until actualChannels).map { outCh ->
+            val role = rawRoles[perm[outCh]]
+            "CH${outCh + 1}:${role.shortLabel}"
+        }
+
+        return ResolvedChannelRouting(
+            permutation = perm,
+            channelLabels = labels,
+            swapCorrected = (preferredPrimary == PrimaryMicChoice.AUTO && preferredRawIdx != 0)
+        )
+    }
+
     private fun probeMicrophones(audioManager: AudioManager): List<DetectedMicCapsule> {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
             return listOf(
                 DetectedMicCapsule(
                     id = 0,
                     description = "Primary Built-in Mic",
-                    locationLabel = "Main Body",
+                    role = MicPhysicalRole.BOTTOM_VOICE,
+                    locationLabel = "Bottom Voice",
                     directionalityLabel = "Omnidirectional",
                     posXmm = null,
                     posYmm = null,
@@ -81,33 +176,135 @@ object HardwareMicProber {
         }
 
         val rawMics = runCatching { audioManager.microphones }.getOrDefault(emptyList())
-        return rawMics.map { mic ->
+        if (rawMics.isEmpty()) return emptyList()
+
+        val roles = classifyMicrophones(rawMics)
+        return rawMics.zip(roles).map { (mic, role) ->
             val pos = mic.position
+            val orient = mic.orientation
             val hasPos = pos != MicrophoneInfo.POSITION_UNKNOWN
+            val hasOrient = orient != MicrophoneInfo.ORIENTATION_UNKNOWN
             val sens = mic.sensitivity.takeIf { it != MicrophoneInfo.SENSITIVITY_UNKNOWN }
+            val addr = runCatching { mic.address }.getOrDefault("")
+
             DetectedMicCapsule(
                 id = mic.id,
                 description = mic.description.ifBlank { "Built-in Capsule #${mic.id}" },
-                locationLabel = when (mic.location) {
-                    MicrophoneInfo.LOCATION_MAINBODY -> "Main Body (Front/Bottom)"
-                    MicrophoneInfo.LOCATION_MAINBODY_MOVABLE -> "Movable Body"
-                    MicrophoneInfo.LOCATION_PERIPHERAL -> "External / Peripheral"
-                    else -> "Unspecified"
+                address = addr,
+                role = role,
+                locationLabel = when (role) {
+                    MicPhysicalRole.BOTTOM_VOICE -> "Bottom (Voice)"
+                    MicPhysicalRole.TOP_AMBIENT -> "Top (Ambient)"
+                    MicPhysicalRole.REAR_CAMERA -> "Rear Camera (3rd Mic)"
+                    MicPhysicalRole.FRONT_SIDE -> "Front / Earpiece"
+                    MicPhysicalRole.UNKNOWN -> when (mic.location) {
+                        MicrophoneInfo.LOCATION_MAINBODY -> "Main Body"
+                        MicrophoneInfo.LOCATION_MAINBODY_MOVABLE -> "Movable Body"
+                        MicrophoneInfo.LOCATION_PERIPHERAL -> "External"
+                        else -> "Built-in"
+                    }
                 },
                 directionalityLabel = when (mic.directionality) {
-                    MicrophoneInfo.DIRECTIONALITY_OMNI -> "Omnidirectional"
-                    MicrophoneInfo.DIRECTIONALITY_BI_DIRECTIONAL -> "Bi-Directional"
+                    MicrophoneInfo.DIRECTIONALITY_OMNI -> "Omni"
+                    MicrophoneInfo.DIRECTIONALITY_BI_DIRECTIONAL -> "Bi-Dir"
                     MicrophoneInfo.DIRECTIONALITY_CARDIOID -> "Cardioid"
                     MicrophoneInfo.DIRECTIONALITY_HYPER_CARDIOID -> "Hyper-Cardioid"
                     MicrophoneInfo.DIRECTIONALITY_SUPER_CARDIOID -> "Super-Cardioid"
-                    else -> "Unknown"
+                    else -> "Omni"
                 },
                 posXmm = if (hasPos) pos.x * 1000f else null,
                 posYmm = if (hasPos) pos.y * 1000f else null,
                 posZmm = if (hasPos) pos.z * 1000f else null,
+                orientX = if (hasOrient) orient.x else null,
+                orientY = if (hasOrient) orient.y else null,
+                orientZ = if (hasOrient) orient.z else null,
                 sensitivityDb = sens
             )
         }
+    }
+
+    /**
+     * Classifies physical microphones accurately using Android's 3D coordinate system:
+     * Origin (0,0,0) = bottom-left-back corner in portrait:
+     *   x = left -> right, y = bottom -> top, z = back -> front (screen).
+     *   orientation.z < -0.5 = rear-facing (camera module mic).
+     */
+    private fun classifyMicrophones(mics: List<MicrophoneInfo>): List<MicPhysicalRole> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return emptyList()
+
+        val validY = mics.mapNotNull { m ->
+            m.position.takeIf { it != MicrophoneInfo.POSITION_UNKNOWN }?.y
+        }
+        val minY = validY.minOrNull() ?: 0f
+        val maxY = validY.maxOrNull() ?: 0.15f
+        val spanY = (maxY - minY).coerceAtLeast(0.02f)
+
+        val assigned = MutableList(mics.size) { MicPhysicalRole.UNKNOWN }
+
+        for ((i, mic) in mics.withIndex()) {
+            val text = "${mic.description} ${runCatching { mic.address }.getOrDefault("")}".lowercase()
+            val pos = mic.position.takeIf { it != MicrophoneInfo.POSITION_UNKNOWN }
+            val orient = mic.orientation.takeIf { it != MicrophoneInfo.ORIENTATION_UNKNOWN }
+
+            // 1. Explicit Rear / Camera mic cues (orientation pointing backward OR description)
+            if (text.contains("back") || text.contains("rear") || text.contains("cam") ||
+                (orient != null && orient.z < -0.55f)
+            ) {
+                assigned[i] = MicPhysicalRole.REAR_CAMERA
+                continue
+            }
+
+            // 2. Explicit Bottom / Primary cues
+            if (text.contains("bottom") || text.contains("main") || text.contains("handset") ||
+                text.contains("primary")
+            ) {
+                assigned[i] = MicPhysicalRole.BOTTOM_VOICE
+                continue
+            }
+
+            // 3. Explicit Top / Secondary cues
+            if (text.contains("top") || text.contains("secondary") || text.contains("sub") ||
+                text.contains("anc") || text.contains("noise")
+            ) {
+                assigned[i] = MicPhysicalRole.TOP_AMBIENT
+                continue
+            }
+
+            // 4. 3D geometric fallback using normalized Y (bottom=0..top=1) and Z orientation
+            if (pos != null) {
+                val yNorm = (pos.y - minY) / spanY
+                assigned[i] = when {
+                    yNorm <= 0.30f -> MicPhysicalRole.BOTTOM_VOICE
+                    yNorm >= 0.72f -> MicPhysicalRole.TOP_AMBIENT
+                    orient != null && orient.z < -0.25f -> MicPhysicalRole.REAR_CAMERA
+                    orient != null && orient.z > 0.55f -> MicPhysicalRole.FRONT_SIDE
+                    else -> MicPhysicalRole.REAR_CAMERA
+                }
+            }
+        }
+
+        // If 3+ built-in mics exist and none got REAR_CAMERA yet, tag the middle-Y or back-most one
+        if (mics.size >= 3 && assigned.none { it == MicPhysicalRole.REAR_CAMERA }) {
+            val candidate = mics.indices.firstOrNull { assigned[it] == MicPhysicalRole.UNKNOWN }
+                ?: mics.indices.lastOrNull { assigned[it] == MicPhysicalRole.TOP_AMBIENT }
+            if (candidate != null) {
+                assigned[candidate] = MicPhysicalRole.REAR_CAMERA
+            }
+        }
+
+        // Fallback when OEM returns POSITION_UNKNOWN for all mics
+        for (i in assigned.indices) {
+            if (assigned[i] == MicPhysicalRole.UNKNOWN) {
+                assigned[i] = when (i) {
+                    0 -> MicPhysicalRole.BOTTOM_VOICE
+                    1 -> MicPhysicalRole.TOP_AMBIENT
+                    2 -> MicPhysicalRole.REAR_CAMERA
+                    else -> MicPhysicalRole.FRONT_SIDE
+                }
+            }
+        }
+
+        return assigned
     }
 
     private fun probeInputDevices(audioManager: AudioManager): List<InputAudioDevice> {
@@ -145,7 +342,6 @@ object HardwareMicProber {
     fun findLocalWifiIpv4(): String? {
         return runCatching {
             val interfaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
-            // Prefer wlan interfaces first
             val ordered = interfaces.sortedByDescending {
                 it.name.startsWith("wlan", ignoreCase = true) ||
                     it.name.startsWith("eth", ignoreCase = true)

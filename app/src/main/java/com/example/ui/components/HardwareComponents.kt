@@ -260,18 +260,25 @@ fun OnAirTransportButton(
 }
 
 /**
- * 2D hardware wireframe schematic showing the phone chassis and detected physical mic capsules.
+ * 2D hardware wireframe schematic showing the phone chassis and REAL detected physical mic capsules
+ * (Bottom, Top, and 3rd Rear Camera mic) with live HAL channel mapping.
  */
 @Composable
 fun PhoneCapsuleSchematic(
     capsules: List<DetectedMicCapsule>,
     activeChannels: Int,
+    activeChannelRoles: List<String> = emptyList(),
+    swapCorrected: Boolean = false,
     modifier: Modifier = Modifier
 ) {
+    val hasBottom = capsules.any { it.role == com.example.model.MicPhysicalRole.BOTTOM_VOICE } || capsules.isNotEmpty()
+    val hasTop = capsules.any { it.role == com.example.model.MicPhysicalRole.TOP_AMBIENT } || capsules.size >= 2
+    val hasRearCam = capsules.any { it.role == com.example.model.MicPhysicalRole.REAR_CAMERA } || capsules.size >= 3
+
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(172.dp)
+            .height(178.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(MeterWellBlack)
             .border(1.dp, EtchedBorder, RoundedCornerShape(14.dp))
@@ -283,7 +290,7 @@ fun PhoneCapsuleSchematic(
         Canvas(modifier = Modifier.matchParentSize()) {
             val phoneW = size.height * 0.56f
             val phoneH = size.height * 0.88f
-            val phoneLeft = size.width * 0.12f
+            val phoneLeft = size.width * 0.08f
             val phoneTop = (size.height - phoneH) / 2f
 
             // Subtle technical grid
@@ -299,7 +306,7 @@ fun PhoneCapsuleSchematic(
                 gx += gridStep
             }
 
-            // Phone silhouette
+            // Phone silhouette + subtle camera bump on upper-right back
             drawRoundRect(
                 color = Color(0xFF151A24),
                 topLeft = Offset(phoneLeft, phoneTop),
@@ -313,73 +320,102 @@ fun PhoneCapsuleSchematic(
                 cornerRadius = CornerRadius(14.dp.toPx(), 14.dp.toPx()),
                 style = Stroke(width = 1.5.dp.toPx())
             )
-
-            // Plot Primary Bottom Mic (CH1) and Top Ambient Mic (CH2)
-            val ch1Pos = Offset(phoneLeft + phoneW * 0.5f, phoneTop + phoneH - 12.dp.toPx())
-            val ch2Pos = Offset(phoneLeft + phoneW * 0.5f, phoneTop + 12.dp.toPx())
-            val ch3Pos = Offset(phoneLeft + phoneW * 0.78f, phoneTop + phoneH * 0.34f)
-
-            // CH1 Primary Capsule
-            drawCircle(color = SignalEmerald.copy(alpha = 0.22f), radius = 14.dp.toPx(), center = ch1Pos)
-            drawCircle(color = SignalEmerald, radius = 5.dp.toPx(), center = ch1Pos)
-            drawLine(
-                color = SignalEmerald.copy(alpha = 0.65f),
-                start = Offset(ch1Pos.x + 8.dp.toPx(), ch1Pos.y),
-                end = Offset(phoneLeft + phoneW + 26.dp.toPx(), ch1Pos.y),
-                strokeWidth = 1.5.dp.toPx()
+            // Rear camera island outline
+            drawRoundRect(
+                color = Color(0xFF232B3A),
+                topLeft = Offset(phoneLeft + phoneW * 0.54f, phoneTop + phoneH * 0.14f),
+                size = Size(phoneW * 0.34f, phoneH * 0.24f),
+                cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx()),
+                style = Stroke(width = 1.dp.toPx())
             )
 
-            // CH2 Top Ambient Capsule
-            val ch2Color = if (activeChannels >= 2) OscilloscopeCyan else InkMuted
-            drawCircle(color = ch2Color.copy(alpha = 0.22f), radius = 13.dp.toPx(), center = ch2Pos)
-            drawCircle(color = ch2Color, radius = 5.dp.toPx(), center = ch2Pos)
+            val bottomPos = Offset(phoneLeft + phoneW * 0.5f, phoneTop + phoneH - 12.dp.toPx())
+            val topPos = Offset(phoneLeft + phoneW * 0.5f, phoneTop + 12.dp.toPx())
+            val rearCamPos = Offset(phoneLeft + phoneW * 0.71f, phoneTop + phoneH * 0.26f)
+
+            // Bottom Primary Capsule
+            val bottomColor = if (hasBottom) SignalEmerald else InkMuted
+            drawCircle(color = bottomColor.copy(alpha = 0.22f), radius = 13.dp.toPx(), center = bottomPos)
+            drawCircle(color = bottomColor, radius = 4.5.dp.toPx(), center = bottomPos)
             drawLine(
-                color = ch2Color.copy(alpha = 0.65f),
-                start = Offset(ch2Pos.x + 8.dp.toPx(), ch2Pos.y),
-                end = Offset(phoneLeft + phoneW + 26.dp.toPx(), ch2Pos.y),
-                strokeWidth = 1.5.dp.toPx()
+                color = bottomColor.copy(alpha = 0.65f),
+                start = Offset(bottomPos.x + 8.dp.toPx(), bottomPos.y),
+                end = Offset(phoneLeft + phoneW + 20.dp.toPx(), bottomPos.y),
+                strokeWidth = 1.3.dp.toPx()
             )
 
-            // Optional 3rd/Rear capsule indicator if hardware reports >= 3 mics
-            if (capsules.size >= 3) {
-                val ch3Color = if (activeChannels >= 3) VuAmber else InkMuted
-                drawCircle(color = ch3Color.copy(alpha = 0.2f), radius = 10.dp.toPx(), center = ch3Pos)
-                drawCircle(color = ch3Color, radius = 4.dp.toPx(), center = ch3Pos)
+            // Top Ambient Capsule
+            val topColor = if (hasTop && activeChannels >= 2) OscilloscopeCyan else InkMuted
+            drawCircle(color = topColor.copy(alpha = 0.22f), radius = 12.dp.toPx(), center = topPos)
+            drawCircle(color = topColor, radius = 4.5.dp.toPx(), center = topPos)
+            drawLine(
+                color = topColor.copy(alpha = 0.65f),
+                start = Offset(topPos.x + 8.dp.toPx(), topPos.y),
+                end = Offset(phoneLeft + phoneW + 20.dp.toPx(), topPos.y),
+                strokeWidth = 1.3.dp.toPx()
+            )
+
+            // 3rd Rear Camera Capsule
+            if (hasRearCam) {
+                val rearColor = if (activeChannels >= 3) VuAmber else VuAmber.copy(alpha = 0.45f)
+                drawCircle(color = rearColor.copy(alpha = 0.22f), radius = 11.dp.toPx(), center = rearCamPos)
+                drawCircle(color = rearColor, radius = 4.dp.toPx(), center = rearCamPos)
+                drawLine(
+                    color = rearColor.copy(alpha = 0.65f),
+                    start = Offset(rearCamPos.x + 7.dp.toPx(), rearCamPos.y),
+                    end = Offset(phoneLeft + phoneW + 20.dp.toPx(), rearCamPos.y),
+                    strokeWidth = 1.3.dp.toPx()
+                )
             }
         }
 
-        // Right-side callout labels
+        // Right-side real detected capsule callouts
         Column(
             modifier = Modifier
                 .align(Alignment.CenterEnd)
-                .fillMaxWidth(0.56f),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .fillMaxWidth(0.60f),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Column {
                 Text(
-                    text = "CH2 · TOP AMBIENT REF",
+                    text = "TOP · AMBIENT REF",
                     style = MaterialTheme.typography.labelMedium,
-                    color = if (activeChannels >= 2) OscilloscopeCyan else InkMuted
+                    color = if (hasTop && activeChannels >= 2) OscilloscopeCyan else InkMuted
                 )
                 Text(
-                    text = if (activeChannels >= 2) {
-                        "Feeds PC dual-mic NLMS noise canceller"
-                    } else {
-                        "Inactive in Mono mode"
-                    },
+                    text = if (swapCorrected) "HAL swap fixed automatically" else "${capsules.size} physical mics probed",
                     style = MaterialTheme.typography.bodySmall,
-                    color = InkSecondary
+                    color = if (swapCorrected) VuAmber else InkSecondary
                 )
+            }
+
+            if (hasRearCam) {
+                Column {
+                    Text(
+                        text = "REAR CAM · 3RD MIC",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (activeChannels >= 3) VuAmber else InkMuted
+                    )
+                    Text(
+                        text = if (activeChannels >= 3) "Active (3ch spatial array)" else "Select 3CH+ CAM to probe",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = InkSecondary
+                    )
+                }
             }
 
             Column {
                 Text(
-                    text = "CH1 · BOTTOM PRIMARY",
+                    text = "BOTTOM · VOICE MIC",
                     style = MaterialTheme.typography.labelMedium,
                     color = SignalEmerald
                 )
                 Text(
-                    text = "Point bottom edge 10-20cm toward voice",
+                    text = if (activeChannelRoles.isNotEmpty()) {
+                        activeChannelRoles.joinToString(" · ")
+                    } else {
+                        "Auto-routed to CH1 primary"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = InkSecondary
                 )

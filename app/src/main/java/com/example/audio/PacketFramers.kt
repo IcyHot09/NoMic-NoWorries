@@ -173,6 +173,31 @@ object PacketFramers {
     }
 
     /**
+     * Packs 32-bit IEEE float PCM from [src] directly into 16-bit signed LE PCM inside [dest]
+     * starting at [destOffset]. Allows capturing UNPROCESSED in 32-bit float (preserving full
+     * dynamic range for +24..+42 dB preamp makeup gain) before transmitting 16-bit PCM.
+     */
+    fun packFloatToInt16Direct(
+        src: ByteBuffer,
+        sampleCountTotal: Int,
+        dest: ByteBuffer,
+        destOffset: Int
+    ): Int {
+        src.order(ByteOrder.LITTLE_ENDIAN)
+        dest.order(ByteOrder.LITTLE_ENDIAN)
+        var outPos = destOffset
+        var inPos = 0
+        for (i in 0 until sampleCountTotal) {
+            val f = src.getFloat(inPos).coerceIn(-1.0f, 1.0f)
+            inPos += 4
+            val s = (f * 32767.0f).toInt().coerceIn(-32768, 32767).toShort()
+            dest.putShort(outPos, s)
+            outPos += 2
+        }
+        return sampleCountTotal * 2
+    }
+
+    /**
      * Zero-allocation strided read-only peak/RMS meter directly on off-heap ByteBuffer.
      * Invoked ONLY when UI is visible (~30 Hz).
      */

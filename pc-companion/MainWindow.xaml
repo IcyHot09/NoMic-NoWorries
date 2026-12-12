@@ -1,0 +1,303 @@
+<Window x:Class="NoMicNoWorriesPC.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="NoMic NoWorries — PC Studio"
+        Width="560"
+        Height="685"
+        MinWidth="520"
+        MinHeight="640"
+        Background="#090B0E"
+        WindowStartupLocation="CenterScreen"
+        ResizeMode="CanResizeWithGrip">
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="20,18,20,20">
+
+            <!-- HEADER: Brand + Connection Action -->
+            <Grid Margin="0,0,0,14">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <StackPanel VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Ellipse x:Name="LiveDot" Width="10" Height="10" Fill="#4B5563" Margin="0,0,8,0" />
+                        <TextBlock Text="NOMIC NOWORRIES"
+                                   Foreground="#EEF1F6"
+                                   FontSize="18"
+                                   FontWeight="Bold"
+                                   FontFamily="Segoe UI" />
+                        <Border Background="#162230" BorderBrush="#26405A" BorderThickness="1" CornerRadius="5" Margin="10,0,0,0" Padding="7,2" VerticalAlignment="Center">
+                            <TextBlock Text="PC STUDIO" Foreground="#38BDF8" FontSize="10" FontWeight="Bold" />
+                        </Border>
+                    </StackPanel>
+                    <TextBlock x:Name="StatusSubtitle"
+                               Text="STANDBY · Select VB-Cable and click START"
+                               Foreground="#8892A2"
+                               FontSize="11.5"
+                               Margin="18,4,0,0" />
+                </StackPanel>
+
+                <Button x:Name="StartStopButton"
+                        Grid.Column="1"
+                        Content="START ENGINE"
+                        Width="136"
+                        Height="40"
+                        Background="#123025"
+                        BorderBrush="#22E58B"
+                        Foreground="#22E58B"
+                        Style="{StaticResource StudioButtonStyle}"
+                        Click="StartStopButton_Click" />
+            </Grid>
+
+            <!-- CARD 1: PC IP & PORT LINK -->
+            <Border Background="#13161C" BorderBrush="#272D38" BorderThickness="1" CornerRadius="12" Padding="14,12" Margin="0,0,0,12">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="96" />
+                    </Grid.ColumnDefinitions>
+
+                    <StackPanel VerticalAlignment="Center">
+                        <TextBlock Text="YOUR PC WI-FI IP (TYPE THIS IN PHONE APP)"
+                                   Foreground="#8892A2"
+                                   FontSize="10"
+                                   FontWeight="Bold" />
+                        <StackPanel Orientation="Horizontal" Margin="0,4,0,0" VerticalAlignment="Center">
+                            <TextBlock x:Name="LocalIpText"
+                                       Text="Detecting..."
+                                       Foreground="#22E58B"
+                                       FontSize="17"
+                                       FontWeight="Bold"
+                                       FontFamily="Consolas" />
+                            <Button x:Name="CopyIpButton"
+                                    Content="COPY"
+                                    Margin="12,0,0,0"
+                                    Padding="9,3"
+                                    FontSize="10.5"
+                                    Style="{StaticResource StudioButtonStyle}"
+                                    Click="CopyIpButton_Click" />
+                        </StackPanel>
+                    </StackPanel>
+
+                    <Border Grid.Column="1" Width="1" Background="#242A35" Margin="12,2" />
+
+                    <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                        <TextBlock Text="UDP PORT" Foreground="#8892A2" FontSize="10" FontWeight="Bold" />
+                        <TextBox x:Name="PortTextBox"
+                                 Text="6985"
+                                 Margin="0,4,0,0"
+                                 Height="30"
+                                 VerticalContentAlignment="Center"
+                                 Background="#0D1015"
+                                 Foreground="#EEF1F6"
+                                 BorderBrush="#2C3442"
+                                 BorderThickness="1"
+                                 Padding="8,0"
+                                 FontFamily="Consolas"
+                                 FontSize="13"
+                                 FontWeight="Bold" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- CARD 2: LIVE MULTI-MIC & NOISE REDUCTION METERS -->
+            <Border Background="#13161C" BorderBrush="#272D38" BorderThickness="1" CornerRadius="12" Padding="14,12" Margin="0,0,0,12">
+                <StackPanel>
+                    <Grid Margin="0,0,0,10">
+                        <TextBlock Text="LIVE STUDIO METERS" Foreground="#8892A2" FontSize="10.5" FontWeight="Bold" />
+                        <TextBlock x:Name="StreamSpecsText"
+                                   Text="NO SIGNAL"
+                                   HorizontalAlignment="Right"
+                                   Foreground="#38BDF8"
+                                   FontSize="10.5"
+                                   FontFamily="Consolas"
+                                   FontWeight="Bold" />
+                    </Grid>
+
+                    <!-- CH1 VOICE -->
+                    <Grid Margin="0,0,0,7">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="105" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="58" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="CH1 VOICE" Foreground="#CBD5E1" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        <Border Grid.Column="1" Height="8" Background="#0C0F14" CornerRadius="4" ClipToBounds="True">
+                            <Border x:Name="MeterCh1" HorizontalAlignment="Left" Width="0" Background="#22E58B" CornerRadius="4" />
+                        </Border>
+                        <TextBlock x:Name="MeterCh1Text" Grid.Column="2" Text="-∞ dB" Foreground="#8892A2" FontSize="10.5" FontFamily="Consolas" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                    </Grid>
+
+                    <!-- CH2 TOP AMBIENT -->
+                    <Grid Margin="0,0,0,7">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="105" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="58" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="CH2 TOP REF" Foreground="#94A3B8" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        <Border Grid.Column="1" Height="8" Background="#0C0F14" CornerRadius="4" ClipToBounds="True">
+                            <Border x:Name="MeterCh2" HorizontalAlignment="Left" Width="0" Background="#38BDF8" CornerRadius="4" />
+                        </Border>
+                        <TextBlock x:Name="MeterCh2Text" Grid.Column="2" Text="-∞ dB" Foreground="#8892A2" FontSize="10.5" FontFamily="Consolas" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                    </Grid>
+
+                    <!-- CH3 REAR CAMERA REF -->
+                    <Grid Margin="0,0,0,7">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="105" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="58" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="CH3 REAR CAM" Foreground="#94A3B8" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        <Border Grid.Column="1" Height="8" Background="#0C0F14" CornerRadius="4" ClipToBounds="True">
+                            <Border x:Name="MeterCh3" HorizontalAlignment="Left" Width="0" Background="#FFB020" CornerRadius="4" />
+                        </Border>
+                        <TextBlock x:Name="MeterCh3Text" Grid.Column="2" Text="OFF" Foreground="#64748B" FontSize="10.5" FontFamily="Consolas" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                    </Grid>
+
+                    <!-- NOISE REDUCTION ATTENUATION -->
+                    <Grid Margin="0,2,0,9">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="105" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="58" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="NOISE CANCEL" Foreground="#38BDF8" FontSize="11" FontWeight="Bold" VerticalAlignment="Center" />
+                        <Border Grid.Column="1" Height="8" Background="#0C0F14" CornerRadius="4" ClipToBounds="True">
+                            <Border x:Name="MeterNr" HorizontalAlignment="Left" Width="0" Background="#38BDF8" CornerRadius="4" />
+                        </Border>
+                        <TextBlock x:Name="MeterNrText" Grid.Column="2" Text="0.0 dB" Foreground="#38BDF8" FontSize="10.5" FontFamily="Consolas" FontWeight="Bold" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                    </Grid>
+
+                    <Border Height="1" Background="#222833" Margin="0,0,0,9" />
+
+                    <!-- MASTER STUDIO OUT -->
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="105" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="58" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="STUDIO OUT" Foreground="#EEF1F6" FontSize="11.5" FontWeight="Bold" VerticalAlignment="Center" />
+                        <Border x:Name="MeterTrackHost" Grid.Column="1" Height="11" Background="#0C0F14" CornerRadius="5" ClipToBounds="True">
+                            <Border x:Name="MeterOut" HorizontalAlignment="Left" Width="0" Background="#22E58B" CornerRadius="5" />
+                        </Border>
+                        <TextBlock x:Name="MeterOutText" Grid.Column="2" Text="-∞ dB" Foreground="#22E58B" FontSize="10.5" FontFamily="Consolas" FontWeight="Bold" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <!-- CARD 3: PC NOISE CANCELLATION & STUDIO PREAMP -->
+            <Border Background="#13161C" BorderBrush="#272D38" BorderThickness="1" CornerRadius="12" Padding="14,12" Margin="0,0,0,12">
+                <StackPanel>
+                    <Grid Margin="0,0,0,8">
+                        <TextBlock Text="PC NOISE CANCELLATION (STFT PLD + FD-GSC + MMSE-LSA)" Foreground="#8892A2" FontSize="10" FontWeight="Bold" />
+                        <TextBlock x:Name="ActiveGainBadge" Text="+0.0 dB" HorizontalAlignment="Right" Foreground="#FFB020" FontSize="10.5" FontFamily="Consolas" FontWeight="Bold" />
+                    </Grid>
+
+                    <UniformGrid Columns="4" Margin="0,0,0,12">
+                        <RadioButton x:Name="ModeOff" Content="OFF" GroupName="NcMode" Style="{StaticResource SegmentRadioStyle}" Margin="0,0,6,0" Checked="NcMode_Checked" />
+                        <RadioButton x:Name="ModeNatural" Content="NATURAL" GroupName="NcMode" Style="{StaticResource SegmentRadioStyle}" Margin="0,0,6,0" Checked="NcMode_Checked" />
+                        <RadioButton x:Name="ModeStudio" Content="STUDIO" GroupName="NcMode" Style="{StaticResource SegmentRadioStyle}" IsChecked="True" Margin="0,0,6,0" Checked="NcMode_Checked" />
+                        <RadioButton x:Name="ModeUltra" Content="ULTRA" GroupName="NcMode" Style="{StaticResource SegmentRadioStyle}" Checked="NcMode_Checked" />
+                    </UniformGrid>
+
+                    <!-- Preamp Slider -->
+                    <Grid Margin="0,0,0,10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="96" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="56" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="PC PREAMP" Foreground="#CBD5E1" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        <Slider x:Name="PreampSlider"
+                                Grid.Column="1"
+                                Minimum="0"
+                                Maximum="36"
+                                Value="0"
+                                TickFrequency="1"
+                                IsSnapToTickEnabled="True"
+                                VerticalAlignment="Center"
+                                ValueChanged="PreampSlider_ValueChanged" />
+                        <TextBlock x:Name="PreampValueText"
+                                   Grid.Column="2"
+                                   Text="+0 dB"
+                                   Foreground="#EEF1F6"
+                                   FontFamily="Consolas"
+                                   FontSize="11.5"
+                                   FontWeight="Bold"
+                                   HorizontalAlignment="Right"
+                                   VerticalAlignment="Center" />
+                    </Grid>
+
+                    <!-- Voice Channel & Toggles -->
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <StackPanel Orientation="Horizontal">
+                            <ToggleButton x:Name="AutoLevelToggle" Content="AUTO LEVEL" IsChecked="True" Style="{StaticResource TogglePillStyle}" Margin="0,0,6,0" Click="AutoLevelToggle_Click" />
+                            <ToggleButton x:Name="StudioEqToggle" Content="STUDIO EQ" IsChecked="True" Style="{StaticResource TogglePillStyle}" Click="StudioEqToggle_Click" />
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="VOICE CH" Foreground="#8892A2" FontSize="10" FontWeight="Bold" VerticalAlignment="Center" Margin="0,0,8,0" />
+                            <RadioButton x:Name="VoiceCh1" Content="1" GroupName="VoiceCh" Width="34" IsChecked="True" Style="{StaticResource SegmentRadioStyle}" Margin="0,0,4,0" Checked="VoiceCh_Checked" />
+                            <RadioButton x:Name="VoiceCh2" Content="2" GroupName="VoiceCh" Width="34" Style="{StaticResource SegmentRadioStyle}" Margin="0,0,4,0" Checked="VoiceCh_Checked" />
+                            <RadioButton x:Name="VoiceCh3" Content="3" GroupName="VoiceCh" Width="34" Style="{StaticResource SegmentRadioStyle}" Checked="VoiceCh_Checked" />
+                        </StackPanel>
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <!-- CARD 4: WINDOWS AUDIO ROUTING (VB-CABLE + MONITOR) -->
+            <Border Background="#13161C" BorderBrush="#272D38" BorderThickness="1" CornerRadius="12" Padding="14,12">
+                <StackPanel>
+                    <Grid Margin="0,0,0,8">
+                        <TextBlock Text="WINDOWS AUDIO ROUTING" Foreground="#8892A2" FontSize="10.5" FontWeight="Bold" VerticalAlignment="Center" />
+                        <Button x:Name="RefreshDevicesButton"
+                                Content="REFRESH"
+                                HorizontalAlignment="Right"
+                                Padding="10,3"
+                                FontSize="10"
+                                Style="{StaticResource StudioButtonStyle}"
+                                Click="RefreshDevicesButton_Click" />
+                    </Grid>
+
+                    <TextBlock Text="VIRTUAL MIC OUTPUT (PICK 'CABLE Input' FOR DISCORD / ZOOM / GAMES)"
+                               Foreground="#94A3B8"
+                               FontSize="10"
+                               Margin="0,0,0,4" />
+                    <ComboBox x:Name="OutputDeviceCombo"
+                              Style="{StaticResource StudioComboBoxStyle}"
+                              Margin="0,0,0,10"
+                              SelectionChanged="DeviceCombo_SelectionChanged" />
+
+                    <TextBlock Text="HEADPHONE MONITOR (OPTIONAL)"
+                               Foreground="#94A3B8"
+                               FontSize="10"
+                               Margin="0,0,0,4" />
+                    <ComboBox x:Name="MonitorDeviceCombo"
+                              Style="{StaticResource StudioComboBoxStyle}"
+                              SelectionChanged="DeviceCombo_SelectionChanged" />
+
+                    <TextBlock x:Name="VbCableHintText"
+                               Text="Tip: Install free VB-Cable (vb-audio.com/Cable) so Discord, Zoom, and Games see 'CABLE Output' as your microphone."
+                               Foreground="#FFB020"
+                               FontSize="10.5"
+                               TextWrapping="Wrap"
+                               Margin="0,10,0,0"
+                               Visibility="Collapsed" />
+                </StackPanel>
+            </Border>
+
+        </StackPanel>
+    </ScrollViewer>
+</Window>

@@ -16,6 +16,8 @@ import com.example.model.BitDepthOption
 import com.example.model.ChannelModeOption
 import com.example.model.HardwareMicProbe
 import com.example.model.OutputMode
+import com.example.model.PhoneDspMode
+import com.example.model.PrimaryMicChoice
 import com.example.model.SavedHostPreset
 import com.example.model.StreamConfig
 import com.example.model.StreamStatus
@@ -148,7 +150,15 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun selectAudioSource(source: AudioSourceOption) {
-        updateAndRestartIfLive { it.copy(audioSource = source) }
+        updateAndRestartIfLive { current ->
+            // Smart gain staging: RAW (UNPROCESSED) sits ~24-36 dB lower by Android CDD spec
+            val smartGain = when {
+                source == AudioSourceOption.UNPROCESSED && current.preampGainDb == 0 -> 24
+                source != AudioSourceOption.UNPROCESSED && current.audioSource == AudioSourceOption.UNPROCESSED && current.preampGainDb == 24 -> 0
+                else -> current.preampGainDb
+            }
+            current.copy(audioSource = source, preampGainDb = smartGain)
+        }
     }
 
     fun selectChannelMode(channelMode: ChannelModeOption) {
@@ -169,6 +179,22 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
 
     fun selectPreferredInputDevice(deviceId: Int?) {
         updateAndRestartIfLive { it.copy(preferredInputDeviceId = deviceId) }
+    }
+
+    fun selectPreampGainDb(gainDb: Int) {
+        updateAndRestartIfLive { it.copy(preampGainDb = gainDb.coerceIn(0, 42)) }
+    }
+
+    fun toggleAutoLevelBoost() {
+        updateAndRestartIfLive { it.copy(autoLevelBoost = !it.autoLevelBoost) }
+    }
+
+    fun selectPrimaryMicChoice(choice: PrimaryMicChoice) {
+        updateAndRestartIfLive { it.copy(primaryMicChoice = choice) }
+    }
+
+    fun selectPhoneDspMode(mode: PhoneDspMode) {
+        updateAndRestartIfLive { it.copy(phoneDspMode = mode) }
     }
 
     fun selectAutoShutdownMinutes(minutes: Int) {

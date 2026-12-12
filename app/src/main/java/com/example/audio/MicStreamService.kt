@@ -19,6 +19,7 @@ import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
+import android.media.MicrophoneDirection
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
@@ -33,6 +34,8 @@ import com.example.model.AudioSourceOption
 import com.example.model.BitDepthOption
 import com.example.model.ChannelModeOption
 import com.example.model.OutputMode
+import com.example.model.PhoneDspMode
+import com.example.model.PrimaryMicChoice
 import com.example.model.StreamConfig
 import com.example.model.StreamStatus
 import com.example.model.StreamTelemetry
@@ -232,10 +235,11 @@ class MicStreamService : Service() {
                     }.also { it.start() }
                 }
                 OutputMode.WIRED_LINE_OUT -> {
+                    val outTrackChannels = minOf(actualChannels, 2)
                     audioTrack = buildLowLatencyAudioTrack(
                         sampleRateHz = actualRate,
-                        channels = actualChannels,
-                        captureEncoding = captureEncoding,
+                        channels = outTrackChannels,
+                        captureEncoding = AudioFormat.ENCODING_PCM_16BIT,
                         wiredDevice = wiredOutputDevice!!
                     )
                     audioTrack.play()
@@ -249,24 +253,26 @@ class MicStreamService : Service() {
                 OutputMode.WIRED_LINE_OUT -> 0
             }
 
-            val captureBytesPerSample = if (captureEncoding == AudioFormat.ENCODING_PCM_FLOAT) 4 else 2
+            val captureIsFloat = captureEncoding == AudioFormat.ENCODING_PCM_FLOAT
+            val captureBytesPerSample = if (captureIsFloat) 4 else 2
             val readPayloadBytes = samplesPerPacket * actualChannels * captureBytesPerSample
             val outPayloadBytes = samplesPerPacket * actualChannels * actualBitDepth.bytesPerSample
-            val needsPack24 = actualBitDepth == BitDepthOption.PCM_24_PACKED &&
-                captureEncoding == AudioFormat.ENCODING_PCM_FLOAT
 
-            // Single off-heap Direct ByteBuffer for header + payload (zero heap copy!)
+            // Single off-heap Direct ByteBuffer for header + outgoing payload (zero heap GC)
             val packetDirectBuf = ByteBuffer.allocateDirect(headerBytes + maxOf(readPayloadBytes, outPayloadBytes))
                 .order(ByteOrder.LITTLE_ENDIAN)
 
-            // Direct slice pointing right after headerBytes so AudioRecord writes straight into packet payload
-            packetDirectBuf.position(headerBytes)
-            val payloadSlice = packetDirectBuf.slice().order(ByteOrder.LITTLE_ENDIAN)
-            packetDirectBuf.position(0)
-
-            // Only allocated if packing 32-bit float -> 24-bit int
-            val floatScratchBuf = if (needsPack24) {
+            // Dedicated 32-bit float processing buffer (allows float preamp + STFT DSP for ALL bit depths)
+            val floatWorkBuf = ByteBuffer.allocateDirect(samplesPerPacket * actualChannels * 4)
+                .order(ByteOrder.LITTLE_ENDIAN)
+            val int16ReadBuf = if (!captureIsFloat) {
                 ByteBuffer.allocateDirect(readPayloadBytes).order(ByteOrder.LITTLE_ENDIAN)
+            } else {
+                null
+            }
+            val wiredStereoOutBuf = if (config.outputMode == OutputMode.WIRED_LINE_OUT) {
+                ByteBuffer.allocateDirect(samplesPerPacket * minOf(actualChannels, 2) * 2)
+                    .order(ByteOrder.LITTLE_ENDIAN)
             } else {
                 null
             }
@@ -300,6 +306,24 @@ class MicStreamService : Service() {
                 OutputMode.WIRED_LINE_OUT -> Unit
             }
 
+            audioRecord.startRecording()
+
+            // Inspect REAL active physical microphones & channel mapping after startRecording()!
+            val routing = HardwareMicProber.resolveActiveChannelRouting(
+                audioRecord = audioRecord,
+                actualChannels = actualChannels,
+                preferredPrimary = config.primaryMicChoice
+            )
+
+            val studioProcessor = StudioAudioProcessor(
+                sampleRateHz = actualRate,
+                channels = actualChannels,
+                channelPermutation = routing.permutation,
+                basePreampGainDb = config.preampGainDb,
+                autoLevelBoost = config.autoLevelBoost,
+                dspMode = config.phoneDspMode
+            )
+
             val meterScratch = PacketFramers.MeterScratch(actualChannels.coerceAtLeast(2))
             val ackScratchBuf = ByteBuffer.allocateDirect(32)
             val startNs = System.nanoTime()
@@ -319,6 +343,11 @@ class MicStreamService : Service() {
             val bitrateKbps = ((actualRate.toLong() * actualChannels * actualBitDepth.bytesPerSample * 8L) / 1000L).toInt()
             val frameDurationMs = (samplesPerPacket.toFloat() / actualRate.toFloat()) * 1000f
 
+            val combinedNotice = listOfNotNull(
+                captureSetup.fallbackNotice,
+                if (routing.swapCorrected) "Auto-fixed swapped Top/Bottom mics" else null
+            ).joinToString(" · ").ifBlank { null }
+
             StreamSessionState.updateTelemetry {
                 it.copy(
                     status = StreamStatus.STREAMING,
@@ -329,9 +358,13 @@ class MicStreamService : Service() {
                     activeSampleRateHz = actualRate,
                     activeBitDepth = actualBitDepth,
                     activeSamplesPerPacket = samplesPerPacket,
-                    fallbackNotice = captureSetup.fallbackNotice,
+                    fallbackNotice = combinedNotice,
                     errorMessage = null,
                     autoShutdownMessage = null,
+                    activeChannelRoles = routing.channelLabels,
+                    channelSwapCorrected = routing.swapCorrected,
+                    activeGainDb = config.preampGainDb.toFloat(),
+                    noiseReductionDb = 0f,
                     currentBitrateKbps = bitrateKbps,
                     packetIntervalMs = frameDurationMs,
                     isPcConnected = config.outputMode == OutputMode.WIRED_LINE_OUT,
@@ -339,37 +372,65 @@ class MicStreamService : Service() {
                 )
             }
 
-            audioRecord.startRecording()
-
-            // === ULTRA-TIGHT ZERO-COPY HOT LOOP ===
+            // === ULTRA-TIGHT ZERO-GC FLOAT PREAMP + DSP HOT LOOP ===
             while (isStreaming.get()) {
-                val actualOutPayloadBytes: Int
-                if (needsPack24) {
-                    val fBuf = floatScratchBuf!!
-                    fBuf.clear()
-                    val readBytes = audioRecord.read(fBuf, readPayloadBytes, AudioRecord.READ_BLOCKING)
+                val samplesInPacket: Int
+                if (captureIsFloat) {
+                    floatWorkBuf.clear()
+                    val readBytes = audioRecord.read(floatWorkBuf, readPayloadBytes, AudioRecord.READ_BLOCKING)
                     if (readBytes <= 0) {
                         packetsDropped++
                         continue
                     }
-                    actualOutPayloadBytes = PacketFramers.packFloatToInt24Direct(
-                        src = fBuf,
-                        sampleCountTotal = readBytes ushr 2,
+                    samplesInPacket = (readBytes ushr 2) / actualChannels
+                } else {
+                    val i16Buf = int16ReadBuf!!
+                    i16Buf.clear()
+                    val readBytes = audioRecord.read(i16Buf, readPayloadBytes, AudioRecord.READ_BLOCKING)
+                    if (readBytes <= 0) {
+                        packetsDropped++
+                        continue
+                    }
+                    val totalSamples = readBytes ushr 1
+                    samplesInPacket = totalSamples / actualChannels
+                    var pIn = 0
+                    var pOut = 0
+                    for (s in 0 until totalSamples) {
+                        floatWorkBuf.putFloat(pOut, i16Buf.getShort(pIn) * (1f / 32768f))
+                        pIn += 2
+                        pOut += 4
+                    }
+                }
+                if (samplesInPacket <= 0) continue
+
+                // Apply physical channel routing + float preamp (+0..+42 dB) + soft limiter (+ optional STFT NR)
+                studioProcessor.processFloatBufferInPlace(floatWorkBuf, samplesInPacket)
+
+                val totalSamples = samplesInPacket * actualChannels
+                val actualOutPayloadBytes: Int = when (actualBitDepth) {
+                    BitDepthOption.PCM_16 -> PacketFramers.packFloatToInt16Direct(
+                        src = floatWorkBuf,
+                        sampleCountTotal = totalSamples,
                         dest = packetDirectBuf,
                         destOffset = headerBytes
                     )
-                } else {
-                    payloadSlice.clear()
-                    val readBytes = audioRecord.read(payloadSlice, readPayloadBytes, AudioRecord.READ_BLOCKING)
-                    if (readBytes <= 0) {
-                        packetsDropped++
-                        continue
+                    BitDepthOption.PCM_24_PACKED -> PacketFramers.packFloatToInt24Direct(
+                        src = floatWorkBuf,
+                        sampleCountTotal = totalSamples,
+                        dest = packetDirectBuf,
+                        destOffset = headerBytes
+                    )
+                    BitDepthOption.PCM_32_FLOAT -> {
+                        val byteLen = totalSamples * 4
+                        floatWorkBuf.position(0)
+                        floatWorkBuf.limit(byteLen)
+                        packetDirectBuf.position(headerBytes)
+                        packetDirectBuf.limit(headerBytes + byteLen)
+                        packetDirectBuf.put(floatWorkBuf)
+                        byteLen
                     }
-                    actualOutPayloadBytes = readBytes
                 }
 
-                val samplesInPacket = actualOutPayloadBytes / (actualChannels * actualBitDepth.bytesPerSample)
-                if (samplesInPacket <= 0) continue
                 val totalPacketLen = headerBytes + actualOutPayloadBytes
 
                 when (config.outputMode) {
@@ -414,9 +475,23 @@ class MicStreamService : Service() {
                         packetsSent++
                     }
                     OutputMode.WIRED_LINE_OUT -> {
-                        payloadSlice.position(0)
-                        payloadSlice.limit(actualOutPayloadBytes)
-                        val written = audioTrack!!.write(payloadSlice, actualOutPayloadBytes, AudioTrack.WRITE_BLOCKING)
+                        val outTrackChannels = minOf(actualChannels, 2)
+                        val wBuf = wiredStereoOutBuf!!
+                        var outPos = 0
+                        for (f in 0 until samplesInPacket) {
+                            val base = f * actualChannels * 4
+                            val ch0 = (floatWorkBuf.getFloat(base).coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+                            wBuf.putShort(outPos, ch0)
+                            outPos += 2
+                            if (outTrackChannels >= 2) {
+                                // Send primary voice to both L/R when wired to PC mic-in
+                                wBuf.putShort(outPos, ch0)
+                                outPos += 2
+                            }
+                        }
+                        wBuf.position(0)
+                        wBuf.limit(outPos)
+                        val written = audioTrack!!.write(wBuf, outPos, AudioTrack.WRITE_BLOCKING)
                         if (written > 0) packetsSent++ else packetsDropped++
                     }
                 }
@@ -513,7 +588,9 @@ class MicStreamService : Service() {
                             connectedWebClients = connectedWebClients.get(),
                             isMeteringSuspended = !uiVisible,
                             isPcConnected = pcConnected,
-                            idleDisconnectSeconds = idleDisconnectSeconds
+                            idleDisconnectSeconds = idleDisconnectSeconds,
+                            activeGainDb = studioProcessor.effectiveGainDb,
+                            noiseReductionDb = studioProcessor.measuredNoiseReductionDb
                         )
                     }
                 }
@@ -575,7 +652,7 @@ class MicStreamService : Service() {
             if (config.audioSource != AudioSourceOption.CAMCORDER) add(AudioSourceOption.CAMCORDER)
         }
         val channelAttempts = when (config.channelMode) {
-            ChannelModeOption.MULTI_MIC_PROBE -> listOf(4, 2, 1)
+            ChannelModeOption.MULTI_MIC_PROBE -> listOf(3, 4, 2, 1)
             ChannelModeOption.DUAL_MIC_STEREO -> listOf(2, 1)
             ChannelModeOption.MONO_PRIMARY -> listOf(1)
         }
@@ -598,33 +675,38 @@ class MicStreamService : Service() {
             }
             for (channels in channelAttempts) {
                 for (bitDepth in bitDepthAttempts) {
-                    val captureEncoding = when (bitDepth) {
-                        BitDepthOption.PCM_16 -> AudioFormat.ENCODING_PCM_16BIT
-                        BitDepthOption.PCM_24_PACKED, BitDepthOption.PCM_32_FLOAT -> AudioFormat.ENCODING_PCM_FLOAT
+                    // Always prefer 32-bit float capture FIRST so UNPROCESSED +24..+42 dB gain has zero quantization noise
+                    val encodingAttempts = if (bitDepth == BitDepthOption.PCM_16) {
+                        listOf(AudioFormat.ENCODING_PCM_FLOAT, AudioFormat.ENCODING_PCM_16BIT)
+                    } else {
+                        listOf(AudioFormat.ENCODING_PCM_FLOAT)
                     }
-                    for (rate in rateAttempts) {
-                        val record = tryBuildAudioRecord(
-                            androidSource = androidSource,
-                            sampleRate = rate,
-                            channels = channels,
-                            encoding = captureEncoding,
-                            nativeFrames = nativeFrames,
-                            preferredDevice = preferredDevice
-                        )
-                        if (record != null) {
-                            if (source != config.audioSource) notes.add("HAL -> ${source.label}")
-                            if (channels != config.channelMode.requestedChannels) notes.add("${channels}ch")
-                            if (bitDepth != config.bitDepth) notes.add(bitDepth.label)
-                            if (rate != config.sampleRateHz) notes.add("${rate / 1000}kHz")
-                            return CaptureSetup(
-                                record = record,
-                                sourceLabel = source.label,
+                    for (captureEncoding in encodingAttempts) {
+                        for (rate in rateAttempts) {
+                            val record = tryBuildAudioRecord(
+                                androidSource = androidSource,
+                                sampleRate = rate,
                                 channels = channels,
-                                sampleRateHz = rate,
-                                captureEncoding = captureEncoding,
-                                outputBitDepth = bitDepth,
-                                fallbackNotice = notes.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+                                encoding = captureEncoding,
+                                nativeFrames = nativeFrames,
+                                preferredDevice = preferredDevice,
+                                primaryMicChoice = config.primaryMicChoice
                             )
+                            if (record != null) {
+                                if (source != config.audioSource) notes.add("HAL -> ${source.label}")
+                                if (channels != config.channelMode.requestedChannels) notes.add("${channels}ch")
+                                if (bitDepth != config.bitDepth) notes.add(bitDepth.label)
+                                if (rate != config.sampleRateHz) notes.add("${rate / 1000}kHz")
+                                return CaptureSetup(
+                                    record = record,
+                                    sourceLabel = source.label,
+                                    channels = channels,
+                                    sampleRateHz = rate,
+                                    captureEncoding = captureEncoding,
+                                    outputBitDepth = bitDepth,
+                                    fallbackNotice = notes.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+                                )
+                            }
                         }
                     }
                 }
@@ -640,7 +722,8 @@ class MicStreamService : Service() {
         channels: Int,
         encoding: Int,
         nativeFrames: Int,
-        preferredDevice: AudioDeviceInfo?
+        preferredDevice: AudioDeviceInfo?,
+        primaryMicChoice: PrimaryMicChoice
     ): AudioRecord? {
         return runCatching {
             val formatBuilder = AudioFormat.Builder()
@@ -673,6 +756,14 @@ class MicStreamService : Service() {
             }
             if (preferredDevice != null) {
                 record.preferredDevice = preferredDevice
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val dir = when (primaryMicChoice) {
+                    PrimaryMicChoice.REAR_CAM -> MicrophoneDirection.MIC_DIRECTION_AWAY_FROM_USER
+                    PrimaryMicChoice.BOTTOM, PrimaryMicChoice.AUTO -> MicrophoneDirection.MIC_DIRECTION_TOWARDS_USER
+                    PrimaryMicChoice.TOP -> MicrophoneDirection.MIC_DIRECTION_UNSPECIFIED
+                }
+                runCatching { record.setPreferredMicrophoneDirection(dir) }
             }
             record
         }.getOrNull()
@@ -848,6 +939,12 @@ class MicStreamService : Service() {
             ?.let { runCatching { BitDepthOption.valueOf(it) }.getOrNull() }
             ?: BitDepthOption.PCM_16
         val deviceId = intent.getIntExtra(EXTRA_DEVICE_ID, -1).takeIf { it >= 0 }
+        val primaryMic = intent.getStringExtra(EXTRA_PRIMARY_MIC)
+            ?.let { runCatching { PrimaryMicChoice.valueOf(it) }.getOrNull() }
+            ?: PrimaryMicChoice.AUTO
+        val phoneDsp = intent.getStringExtra(EXTRA_PHONE_DSP_MODE)
+            ?.let { runCatching { PhoneDspMode.valueOf(it) }.getOrNull() }
+            ?: PhoneDspMode.OFF
 
         return StreamConfig(
             outputMode = mode,
@@ -860,6 +957,10 @@ class MicStreamService : Service() {
             bitDepth = bitDepth,
             samplesPerPacket = intent.getIntExtra(EXTRA_SAMPLES_PER_PACKET, 128),
             preferredInputDeviceId = deviceId,
+            preampGainDb = intent.getIntExtra(EXTRA_PREAMP_GAIN_DB, 24),
+            autoLevelBoost = intent.getBooleanExtra(EXTRA_AUTO_LEVEL, true),
+            primaryMicChoice = primaryMic,
+            phoneDspMode = phoneDsp,
             autoShutdownMinutes = intent.getIntExtra(EXTRA_AUTO_SHUTDOWN_MINUTES, 30)
         )
     }
@@ -881,6 +982,10 @@ class MicStreamService : Service() {
         private const val EXTRA_BIT_DEPTH = "extra_bit_depth"
         private const val EXTRA_SAMPLES_PER_PACKET = "extra_samples_per_packet"
         private const val EXTRA_DEVICE_ID = "extra_device_id"
+        private const val EXTRA_PREAMP_GAIN_DB = "extra_preamp_gain_db"
+        private const val EXTRA_AUTO_LEVEL = "extra_auto_level"
+        private const val EXTRA_PRIMARY_MIC = "extra_primary_mic"
+        private const val EXTRA_PHONE_DSP_MODE = "extra_phone_dsp_mode"
         private const val EXTRA_AUTO_SHUTDOWN_MINUTES = "extra_auto_shutdown_minutes"
 
         fun createStartIntent(context: Context, config: StreamConfig): Intent {
@@ -896,6 +1001,10 @@ class MicStreamService : Service() {
                 putExtra(EXTRA_BIT_DEPTH, config.bitDepth.name)
                 putExtra(EXTRA_SAMPLES_PER_PACKET, config.samplesPerPacket)
                 putExtra(EXTRA_DEVICE_ID, config.preferredInputDeviceId ?: -1)
+                putExtra(EXTRA_PREAMP_GAIN_DB, config.preampGainDb)
+                putExtra(EXTRA_AUTO_LEVEL, config.autoLevelBoost)
+                putExtra(EXTRA_PRIMARY_MIC, config.primaryMicChoice.name)
+                putExtra(EXTRA_PHONE_DSP_MODE, config.phoneDspMode.name)
                 putExtra(EXTRA_AUTO_SHUTDOWN_MINUTES, config.autoShutdownMinutes)
             }
         }

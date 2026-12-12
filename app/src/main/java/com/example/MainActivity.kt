@@ -251,9 +251,14 @@ private fun NoMicNoWorriesApp(
                 ActiveSheet.HARDWARE -> HardwareSheetContent(
                     config = config,
                     probe = probe,
+                    telemetry = telemetry,
                     onReprobe = viewModel::reprobeHardware,
                     onSelectAudioSource = viewModel::selectAudioSource,
                     onSelectChannelMode = viewModel::selectChannelMode,
+                    onSelectPrimaryMic = viewModel::selectPrimaryMicChoice,
+                    onSelectPreampGainDb = viewModel::selectPreampGainDb,
+                    onToggleAutoLevel = viewModel::toggleAutoLevelBoost,
+                    onSelectPhoneDspMode = viewModel::selectPhoneDspMode,
                     onSelectSampleRate = viewModel::selectSampleRate,
                     onSelectBitDepth = viewModel::selectBitDepth,
                     onSelectSamplesPerPacket = viewModel::selectSamplesPerPacket,
@@ -261,19 +266,16 @@ private fun NoMicNoWorriesApp(
                     onSelectAutoShutdownMinutes = viewModel::selectAutoShutdownMinutes
                 )
                 ActiveSheet.PC_LINK -> {
-                    val script = remember(config) { viewModel.generatePcScript() }
                     PcLinkSheetContent(
                         config = config,
                         probe = probe,
                         pingResult = pingResult,
-                        pythonScript = script,
                         onUpdateNetwork = viewModel::updateNetworkTarget,
                         onSavePreset = viewModel::saveHostPreset,
                         onApplyPreset = viewModel::applyHostPreset,
                         onDeletePreset = viewModel::deleteHostPreset,
                         onTestUdpPing = viewModel::sendUdpDiagnosticPing,
-                        onCopyText = ::copyToClipboard,
-                        onExportScriptFile = ::shareScriptFile
+                        onCopyText = ::copyToClipboard
                     )
                 }
                 ActiveSheet.NONE -> Unit

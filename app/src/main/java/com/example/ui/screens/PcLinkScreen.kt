@@ -66,14 +66,12 @@ fun PcLinkSheetContent(
     config: StreamConfig,
     probe: HardwareMicProbe,
     pingResult: String?,
-    pythonScript: String,
     onUpdateNetwork: (String, String, String) -> Unit,
     onSavePreset: (String, String, String, OutputMode) -> Unit,
     onApplyPreset: (SavedHostPreset) -> Unit,
     onDeletePreset: (SavedHostPreset) -> Unit,
     onTestUdpPing: () -> Unit,
-    onCopyText: (String, String) -> Unit,
-    onExportScriptFile: () -> Unit
+    onCopyText: (String, String) -> Unit
 ) {
     var ipField by remember(config.targetIp) { mutableStateOf(config.targetIp) }
     var portField by remember(config.port) { mutableStateOf(config.port.toString()) }
@@ -241,7 +239,7 @@ fun PcLinkSheetContent(
             )
         }
 
-        // PC Dual-Mic Studio DSP Script Export
+        // Native Windows Studio Companion App (Zero Python!)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -249,7 +247,7 @@ fun PcLinkSheetContent(
                 .background(MeterWellBlack)
                 .border(1.dp, EtchedBorder, RoundedCornerShape(12.dp))
                 .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -257,47 +255,26 @@ fun PcLinkSheetContent(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "PC DUAL-MIC DSP (.py)",
+                    text = "WINDOWS STUDIO APP (.exe)",
                     style = MaterialTheme.typography.labelMedium,
                     color = SignalEmerald
                 )
                 Text(
-                    text = "VB-Cable · BLAS NLMS",
+                    text = "ZERO PYTHON · MMSE-LSA",
                     style = MaterialTheme.typography.labelSmall,
                     color = InkMuted
                 )
             }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Button(
-                    onClick = { onCopyText(pythonScript, "nomic_pc_studio.py copied") },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = SignalEmerald,
-                        contentColor = ObsidianChassis
-                    ),
-                    modifier = Modifier.weight(1f).testTag("copy_pc_script_button")
-                ) {
-                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy script", modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Copy .py")
-                }
-                OutlinedButton(
-                    onClick = onExportScriptFile,
-                    modifier = Modifier.weight(1f).testTag("export_pc_script_button")
-                ) {
-                    Icon(Icons.Rounded.Share, contentDescription = "Share script", modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Share .py")
-                }
-            }
+            Text(
+                text = "Run NoMicNoWorries-PC.exe from Releases -> type PC IP above -> select VB-Cable in PC app. Phone stays ice-cool while PC runs multi-mic noise cancellation.",
+                style = MaterialTheme.typography.bodySmall,
+                color = InkSecondary
+            )
         }
 
         // Ultra-short 1-line-per-mode cheat sheet
         Text(
-            text = "VBAN -> Voicemeeter :6980  ·  RMIC -> nomic_pc_studio.py :6985\nWEB -> Open URL in Edge/OBS  ·  AUX -> 3.5mm/DAC to PC Line-In",
+            text = "RMIC -> NoMicNoWorries-PC.exe :6985  ·  VBAN -> Voicemeeter :6980\nWEB -> Open URL in Edge/OBS :8080  ·  AUX -> 3.5mm/DAC to Mic-In",
             style = MaterialTheme.typography.labelSmall,
             color = InkMuted
         )

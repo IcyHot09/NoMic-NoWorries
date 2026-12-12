@@ -87,7 +87,9 @@ fun ConsoleScreen(
     val activeCh = if (isLive) telemetry.activeChannelCount else config.channelMode.requestedChannels
     val activeBits = (if (isLive) telemetry.activeBitDepth else config.bitDepth).bytesPerSample * 8
 
-    val oledPrimary = "${activeRate / 1000}k · ${activeCh}CH · ${activeBits}b"
+    val gainTag = if (config.preampGainDb > 0) " · +${config.preampGainDb}dB" else ""
+    val nrTag = if (config.phoneDspMode != com.example.model.PhoneDspMode.OFF) " · NR" else ""
+    val oledPrimary = "${activeRate / 1000}k · ${activeCh}CH$gainTag$nrTag"
     val oledSecondary = when (config.outputMode) {
         OutputMode.VBAN_WIFI -> "${config.targetIp}:${config.port}"
         OutputMode.RMIC_STUDIO_WIFI -> "${config.targetIp}:${config.port}"
@@ -284,13 +286,15 @@ fun ConsoleScreen(
                     val remainingSec = (config.autoShutdownMinutes * 60L - telemetry.idleDisconnectSeconds)
                         .coerceAtLeast(0L)
                     val waitingForPc = isLive && !telemetry.isPcConnected && config.autoShutdownMinutes > 0
+                    val roleSummary = telemetry.activeChannelRoles.take(3).joinToString(" · ")
                     val whisper = when {
                         telemetry.autoShutdownMessage != null -> telemetry.autoShutdownMessage
                         waitingForPc -> "NO PC · AUTO-OFF ${formatClock(remainingSec)}"
                         isLive && telemetry.fallbackNotice != null -> telemetry.fallbackNotice
+                        isLive && roleSummary.isNotBlank() -> "PC LINKED · $roleSummary"
                         isLive -> "PC LINKED · $burstMs · ${telemetry.currentBitrateKbps} kbps"
-                        config.autoShutdownMinutes > 0 -> "${if (probe.supportsUnprocessed) "RAW HAL" else "CLEAN HAL"} · $burstMs · OFF ${config.autoShutdownMinutes}m"
-                        else -> "${if (probe.supportsUnprocessed) "RAW HAL" else "CLEAN HAL"} · $burstMs · ZERO DSP"
+                        config.autoShutdownMinutes > 0 -> "${config.audioSource.badge} +${config.preampGainDb}dB · $burstMs · OFF ${config.autoShutdownMinutes}m"
+                        else -> "${config.audioSource.badge} +${config.preampGainDb}dB · $burstMs"
                     }
                     Text(
                         text = whisper,

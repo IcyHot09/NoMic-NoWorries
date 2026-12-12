@@ -16,16 +16,16 @@ enum class OutputMode(
     ),
     RMIC_STUDIO_WIFI(
         shortLabel = "RMIC",
-        fullTitle = "RMIC Studio",
+        fullTitle = "PC Studio App",
         defaultPort = 6985,
-        subtitle = "Dual-Mic PC DSP Script -> VB-Cable",
+        subtitle = "NoMic NoWorries Windows App -> VB-Cable",
         requiresTargetIp = true
     ),
     WEB_OBS_LINK(
         shortLabel = "Web/OBS",
         fullTitle = "Web / OBS Link",
         defaultPort = 8080,
-        subtitle = "Zero-install browser & OBS source",
+        subtitle = "Zero-install browser & OBS studio",
         requiresTargetIp = false
     ),
     WIRED_LINE_OUT(
@@ -45,17 +45,17 @@ enum class AudioSourceOption(
     UNPROCESSED(
         label = "UNPROCESSED",
         badge = "RAW",
-        description = "Bypasses OEM AGC, noise suppression, and echo cancellation for studio purity."
+        description = "Pure studio signal with float preamp makeup gain (+24 dB default) and zero OEM distortion."
     ),
     VOICE_RECOGNITION(
         label = "VOICE_RECOGNITION",
-        badge = "CLEAN",
-        description = "Recommended universal fallback; disables aggressive AGC on most OEM HALs."
+        badge = "VOICE",
+        description = "Clean voice path with OEM preamp active; minimal processing on most phones."
     ),
     CAMCORDER(
         label = "CAMCORDER",
-        badge = "STEREO",
-        description = "OEM video mic path; useful if your phone unlocks dual-mic stereo only on camcorder."
+        badge = "CAM",
+        description = "Video mic path; unlocks stereo & rear camera capsule on many devices."
     )
 }
 
@@ -65,20 +65,41 @@ enum class ChannelModeOption(
     val description: String
 ) {
     DUAL_MIC_STEREO(
-        label = "Dual-Mic Stereo (2ch)",
+        label = "Dual-Mic (2ch)",
         requestedChannels = 2,
-        description = "Primary voice capsule (CH1) + secondary ambient reference capsule (CH2)."
+        description = "Primary voice capsule + ambient reference capsule."
     ),
     MULTI_MIC_PROBE(
-        label = "Multi-Mic Probe (4ch)",
-        requestedChannels = 4,
-        description = "Attempts raw 4-capsule channel index mask (0x0F); auto-falls back to stereo if HAL blocks."
+        label = "3-Mic Array (3ch+)",
+        requestedChannels = 3,
+        description = "Attempts 3-mic (0x07: Bottom + Top + Rear Camera) and 4-mic (0x0F) capture; auto-falls back to 2ch."
     ),
     MONO_PRIMARY(
-        label = "Mono Primary (1ch)",
+        label = "Mono (1ch)",
         requestedChannels = 1,
-        description = "Single primary capsule; half the Wi-Fi bandwidth for congested 2.4 GHz networks."
+        description = "Single voice capsule; lowest Wi-Fi bandwidth."
     )
+}
+
+enum class PrimaryMicChoice(val shortLabel: String) {
+    AUTO("AUTO"),
+    BOTTOM("BOTTOM"),
+    TOP("TOP"),
+    REAR_CAM("REAR")
+}
+
+enum class PhoneDspMode(val shortLabel: String) {
+    OFF("OFF (PC)"),
+    NATURAL("NATURAL"),
+    STUDIO("STUDIO")
+}
+
+enum class MicPhysicalRole(val shortLabel: String) {
+    BOTTOM_VOICE("BOTTOM"),
+    TOP_AMBIENT("TOP"),
+    REAR_CAMERA("REAR CAM"),
+    FRONT_SIDE("FRONT"),
+    UNKNOWN("MIC")
 }
 
 enum class BitDepthOption(
@@ -125,10 +146,14 @@ data class StreamConfig(
     val bitDepth: BitDepthOption = BitDepthOption.PCM_16,
     val samplesPerPacket: Int = 128,
     val preferredInputDeviceId: Int? = null,
+    val preampGainDb: Int = 24,
+    val autoLevelBoost: Boolean = true,
+    val primaryMicChoice: PrimaryMicChoice = PrimaryMicChoice.AUTO,
+    val phoneDspMode: PhoneDspMode = PhoneDspMode.OFF,
     val autoShutdownMinutes: Int = 30,
     val savedHosts: List<SavedHostPreset> = listOf(
         SavedHostPreset("Studio PC (VBAN)", "192.168.1.100", 6980, OutputMode.VBAN_WIFI),
-        SavedHostPreset("Studio PC (RMIC DSP)", "192.168.1.100", 6985, OutputMode.RMIC_STUDIO_WIFI)
+        SavedHostPreset("Studio PC (App)", "192.168.1.100", 6985, OutputMode.RMIC_STUDIO_WIFI)
     )
 ) {
     fun headerBytes(): Int = when (outputMode) {
@@ -158,11 +183,16 @@ data class StreamConfig(
 data class DetectedMicCapsule(
     val id: Int,
     val description: String,
+    val address: String = "",
+    val role: MicPhysicalRole = MicPhysicalRole.UNKNOWN,
     val locationLabel: String,
     val directionalityLabel: String,
     val posXmm: Float?,
     val posYmm: Float?,
     val posZmm: Float?,
+    val orientX: Float? = null,
+    val orientY: Float? = null,
+    val orientZ: Float? = null,
     val sensitivityDb: Float?
 )
 
@@ -207,6 +237,10 @@ data class StreamTelemetry(
     val channelPeakDb: List<Float> = listOf(-60f, -60f),
     val channelRmsDb: List<Float> = listOf(-60f, -60f),
     val channelClipped: List<Boolean> = listOf(false, false),
+    val activeChannelRoles: List<String> = emptyList(),
+    val channelSwapCorrected: Boolean = false,
+    val activeGainDb: Float = 0f,
+    val noiseReductionDb: Float = 0f,
     val packetsSent: Long = 0L,
     val packetsDropped: Long = 0L,
     val currentBitrateKbps: Int = 0,

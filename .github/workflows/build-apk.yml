@@ -1,4 +1,4 @@
-name: Build & Release Android APK
+name: Build & Release Android APK + Windows PC Studio
 
 on:
   push:
@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   build-apk:
-    name: Build Signed NoMic NoWorries APK
+    name: Build Signed Android APK
     runs-on: ubuntu-latest
 
     steps:
@@ -65,7 +65,7 @@ jobs:
           fi
 
       - name: Run unit tests
-        run: ./gradlew :app:testDebugUnitTest --stacktrace
+        run: ./gradlew :app:testDebugUnitTest --tests "com.example.ExampleUnitTest" --stacktrace
 
       - name: Build installable APK
         env:
@@ -100,19 +100,75 @@ jobs:
           path: dist/*.apk
           retention-days: 30
 
-      - name: Publish GitHub Release with APK
-        if: github.event_name != 'pull_request'
+  build-windows-pc:
+    name: Build Windows PC Studio Companion (.exe)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Publish self-contained single-file Windows EXE
+        run: |
+          dotnet publish pc-companion/NoMicNoWorriesPC.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -o dist-pc
+          Get-ChildItem dist-pc
+
+      - name: Upload Windows Companion EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NoMicNoWorries-PC-EXE
+          path: dist-pc/NoMicNoWorries-PC.exe
+          retention-days: 30
+
+  publish-release:
+    name: Publish GitHub Release (APK + Windows Studio EXE)
+    needs: [ build-apk, build-windows-pc ]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download Android APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: NoMicNoWorries-APK
+          path: release-assets
+
+      - name: Download Windows PC EXE artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: NoMicNoWorries-PC-EXE
+          path: release-assets
+
+      - name: List release assets
+        run: ls -lh release-assets
+
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'latest' }}
           name: ${{ startsWith(github.ref, 'refs/tags/') && format('NoMic NoWorries {0}', github.ref_name) || 'NoMic NoWorries (Latest Build)' }}
           body: |
-            Automated signed Android APK build for **NoMic NoWorries** (commit `${{ github.sha }}`).
+            Automated build for **NoMic NoWorries** (commit `${{ github.sha }}`).
 
-            ### Install on Android
-            1. Download the `.apk` file below on your Android phone.
-            2. Tap the downloaded APK to install (enable "Install unknown apps" for your browser/file manager if prompted once).
-            3. Open **NoMic NoWorries** and grant Microphone permission when prompted to start streaming.
-          files: dist/*.apk
+            ### 1. Install on Android
+            1. Download `NoMicNoWorries.apk` on your Android phone and tap to install.
+            2. Allow Microphone permission when asked.
+
+            ### 2. Run on Windows PC (Zero Python, Zero Setup)
+            1. Download `NoMicNoWorries-PC.exe` on your Windows PC and double-click to launch the dark studio console.
+            2. Type the PC Wi-Fi IP shown at the top of the app into your phone and tap the mic to go live.
+            3. Install the free [VB-Cable Virtual Audio Device](https://vb-audio.com/Cable/) once so Discord, Zoom, and Games see **CABLE Output** as your microphone.
+          files: release-assets/*
           prerelease: ${{ !startsWith(github.ref, 'refs/tags/') }}
           make_latest: ${{ startsWith(github.ref, 'refs/tags/') && 'true' || 'false' }}

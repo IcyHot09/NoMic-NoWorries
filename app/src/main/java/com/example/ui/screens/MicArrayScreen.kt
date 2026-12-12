@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -20,6 +19,8 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
@@ -32,7 +33,10 @@ import com.example.model.AudioSourceOption
 import com.example.model.BitDepthOption
 import com.example.model.ChannelModeOption
 import com.example.model.HardwareMicProbe
+import com.example.model.PhoneDspMode
+import com.example.model.PrimaryMicChoice
 import com.example.model.StreamConfig
+import com.example.model.StreamTelemetry
 import com.example.ui.components.HardwarePill
 import com.example.ui.components.PhoneCapsuleSchematic
 import com.example.ui.theme.EtchedBorder
@@ -40,22 +44,27 @@ import com.example.ui.theme.InkMuted
 import com.example.ui.theme.InkSecondary
 import com.example.ui.theme.MeterWellBlack
 import com.example.ui.theme.OscilloscopeCyan
-import com.example.ui.theme.OscilloscopeCyanDark
 import com.example.ui.theme.SignalEmerald
 import com.example.ui.theme.SignalEmeraldDark
 import com.example.ui.theme.VuAmber
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /**
- * Compact, low-text Hardware Tuning drawer (opened from top-right Tune icon).
+ * Compact, low-text Hardware & Studio Preamp drawer (opened from top-right Tune icon).
  */
 @Composable
 fun HardwareSheetContent(
     config: StreamConfig,
     probe: HardwareMicProbe,
+    telemetry: StreamTelemetry,
     onReprobe: () -> Unit,
     onSelectAudioSource: (AudioSourceOption) -> Unit,
     onSelectChannelMode: (ChannelModeOption) -> Unit,
+    onSelectPrimaryMic: (PrimaryMicChoice) -> Unit,
+    onSelectPreampGainDb: (Int) -> Unit,
+    onToggleAutoLevel: () -> Unit,
+    onSelectPhoneDspMode: (PhoneDspMode) -> Unit,
     onSelectSampleRate: (Int) -> Unit,
     onSelectBitDepth: (BitDepthOption) -> Unit,
     onSelectSamplesPerPacket: (Int) -> Unit,
@@ -106,7 +115,9 @@ fun HardwareSheetContent(
 
         PhoneCapsuleSchematic(
             capsules = probe.microphones,
-            activeChannels = config.channelMode.requestedChannels
+            activeChannels = telemetry.activeChannelCount.coerceAtLeast(config.channelMode.requestedChannels),
+            activeChannelRoles = telemetry.activeChannelRoles,
+            swapCorrected = telemetry.channelSwapCorrected
         )
 
         // Capture Source
@@ -129,7 +140,62 @@ fun HardwareSheetContent(
             }
         }
 
-        // Channels
+        // Studio Float Preamp Gain (fixes quiet RAW UNPROCESSED -36 dBFS calibration!)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SheetLabel("FLOAT PREAMP · +${config.preampGainDb} dB")
+            CompactChip(
+                label = if (config.autoLevelBoost) "AUTO LVL ON" else "AUTO LVL OFF",
+                selected = config.autoLevelBoost,
+                onClick = onToggleAutoLevel,
+                modifier = Modifier.testTag("auto_level_toggle")
+            )
+        }
+        Slider(
+            value = config.preampGainDb.toFloat(),
+            onValueChange = { onSelectPreampGainDb((it / 3f).roundToInt() * 3) },
+            valueRange = 0f..42f,
+            steps = 13,
+            colors = SliderDefaults.colors(
+                thumbColor = SignalEmerald,
+                activeTrackColor = SignalEmerald,
+                inactiveTrackColor = EtchedBorder
+            ),
+            modifier = Modifier.fillMaxWidth().testTag("preamp_gain_slider")
+        )
+
+        // On-Phone Noise Cancellation (OFF for PC Companion battery savings, or NATURAL/STUDIO on-device STFT MMSE-LSA)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SheetLabel("PHONE NOISE CANCEL")
+            if (telemetry.noiseReductionDb > 0.5f) {
+                HardwarePill(
+                    text = "-${telemetry.noiseReductionDb.roundToInt()} dB NR",
+                    accentColor = OscilloscopeCyan
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            PhoneDspMode.entries.forEach { mode ->
+                CompactChip(
+                    label = mode.shortLabel,
+                    selected = config.phoneDspMode == mode,
+                    onClick = { onSelectPhoneDspMode(mode) },
+                    modifier = Modifier.weight(1f).testTag("phone_dsp_${mode.name}")
+                )
+            }
+        }
+
+        // Capsules (2CH Dual, 3CH+ Rear Cam Array, 1CH Mono)
         SheetLabel("CAPSULES")
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -137,7 +203,7 @@ fun HardwareSheetContent(
         ) {
             listOf(
                 ChannelModeOption.DUAL_MIC_STEREO to "2CH DUAL",
-                ChannelModeOption.MULTI_MIC_PROBE to "4CH PROBE",
+                ChannelModeOption.MULTI_MIC_PROBE to "3CH+ CAM",
                 ChannelModeOption.MONO_PRIMARY to "1CH MONO"
             ).forEach { (ch, label) ->
                 CompactChip(
@@ -145,6 +211,22 @@ fun HardwareSheetContent(
                     selected = config.channelMode == ch,
                     onClick = { onSelectChannelMode(ch) },
                     modifier = Modifier.weight(1f).testTag("channel_mode_${ch.name}")
+                )
+            }
+        }
+
+        // Primary Voice Mic Routing (fixes swapped Top/Bottom mics or lets you pick Rear Camera mic!)
+        SheetLabel("VOICE MIC ROUTE")
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            PrimaryMicChoice.entries.forEach { choice ->
+                CompactChip(
+                    label = choice.shortLabel,
+                    selected = config.primaryMicChoice == choice,
+                    onClick = { onSelectPrimaryMic(choice) },
+                    modifier = Modifier.weight(1f).testTag("primary_mic_${choice.name}")
                 )
             }
         }
