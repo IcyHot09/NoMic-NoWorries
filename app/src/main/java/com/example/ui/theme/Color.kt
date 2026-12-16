@@ -2,30 +2,38 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Dark Pro-Audio Hardware Console Palette
-val ObsidianChassis = Color(0xFF0B0D10)
-val MeterWellBlack = Color(0xFF07090C)
-val RackPanelDark = Color(0xFF14181F)
-val RackPanelElevated = Color(0xFF1C222C)
-val RackPanelHighest = Color(0xFF252D3A)
-val EtchedBorder = Color(0xFF2A3240)
-val SubtleDivider = Color(0xFF1E2430)
+// Unified Apple Space Black × Nothing Industrial Hardware Palette
+// Exact 1:1 token parity with the Rust + GPUI Windows PC Companion
+val ObsidianChassis = Color(0xFF060709)       // Deep OLED void desk backdrop
+val MeterWellBlack = Color(0xFF0A0C10)        // Recessed sapphire optical well
+val RackPanelDark = Color(0xFF111318)         // Bead-blasted anodized titanium
+val RackPanelElevated = Color(0xFF181B22)     // Raised machined chassis face
+val RackPanelHighest = Color(0xFF222630)      // Tactile cap / active pill surface
+val EtchedBorder = Color(0xFF2B303C)          // Machined chamfer hairline
+val SubtleDivider = Color(0xFF1A1E27)         // Micro seam
+val TitaniumSpecular = Color(0xFF474E5E)      // Top-edge metallic light catch
 
-val SignalEmerald = Color(0xFF22E58B)
-val SignalEmeraldDark = Color(0xFF0B3D26)
-val SignalEmeraldGlow = Color(0x3322E58B)
+// Signature Nothing Red (Live / Record / Active Tally)
+val BroadcastCrimson = Color(0xFFFF2D3B)
+val BroadcastCrimsonDark = Color(0xFF2D0B10)
+val BroadcastCrimsonGlow = Color(0x4DFF2D3B)
 
-val OscilloscopeCyan = Color(0xFF38BDF8)
-val OscilloscopeCyanDark = Color(0xFF0C2E42)
+// Acoustic Mint (Voice Lock / Linked / ANC Active)
+val SignalEmerald = Color(0xFF1FE690)
+val SignalEmeraldDark = Color(0xFF0A2A1C)
+val SignalEmeraldGlow = Color(0x381FE690)
 
-val VuAmber = Color(0xFFFFB020)
-val VuAmberDark = Color(0xFF3D2907)
+// Optical Ice Cyan (Wireless Link / Secondary Ref)
+val OscilloscopeCyan = Color(0xFF56CCF2)
+val OscilloscopeCyanDark = Color(0xFF0C2330)
 
-val BroadcastCrimson = Color(0xFFFF3B5C)
-val BroadcastCrimsonDark = Color(0xFF420E19)
-val BroadcastCrimsonGlow = Color(0x40FF3B5C)
+// Warm Tungsten Gold (Brass Condenser Diaphragm / Warmth / Clip Caution)
+val VuAmber = Color(0xFFE8B86D)
+val VuAmberDark = Color(0xFF312410)
 
-val InkPrimary = Color(0xFFF1F5F9)
-val InkSecondary = Color(0xFF8C98AB)
-val InkMuted = Color(0xFF5A6577)
-val LedOffSegment = Color(0xFF1A202B)
+// Glyph Pure White & Laser-Etched Titanium Ink
+val GlyphWhite = Color(0xFFF5F7FA)
+val InkPrimary = Color(0xFFF3F5F8)
+val InkSecondary = Color(0xFF8C94A3)
+val InkMuted = Color(0xFF525A69)
+val LedOffSegment = Color(0xFF191D26)

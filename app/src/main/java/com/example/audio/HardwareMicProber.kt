@@ -77,6 +77,42 @@ object HardwareMicProber {
     }
 
     /**
+     * Matches a physical microphone role (e.g. REAR_CAMERA) to a specific built-in AudioDeviceInfo
+     * via MicrophoneInfo.address / AudioDeviceInfo.address (API 28+) so AudioRecord.preferredDevice
+     * can explicitly activate the rear camera capsule on OEM HALs that otherwise mute it.
+     */
+    fun findBuiltInInputDeviceForRole(
+        audioManager: AudioManager,
+        targetRole: MicPhysicalRole
+    ): AudioDeviceInfo? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null
+        val builtInInputs = audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS)
+            .filter { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
+        if (builtInInputs.isEmpty()) return null
+
+        val rawMics = runCatching { audioManager.microphones }.getOrDefault(emptyList())
+        val roles = classifyMicrophones(rawMics)
+        val matchedAddresses = rawMics.zip(roles)
+            .filter { (_, role) -> role == targetRole }
+            .mapNotNull { (mic, _) -> runCatching { mic.address }.getOrNull()?.takeIf { it.isNotBlank() } }
+
+        for (addr in matchedAddresses) {
+            val exact = builtInInputs.firstOrNull { dev ->
+                runCatching { dev.address }.getOrDefault("").equals(addr, ignoreCase = true)
+            }
+            if (exact != null) return exact
+        }
+
+        if (targetRole == MicPhysicalRole.REAR_CAMERA) {
+            return builtInInputs.firstOrNull { dev ->
+                val addr = runCatching { dev.address }.getOrDefault("").lowercase()
+                addr.contains("back") || addr.contains("rear") || addr.contains("cam")
+            }
+        }
+        return null
+    }
+
+    /**
      * Queries AudioRecord.getActiveMicrophones() (API 28+) AFTER startRecording() to discover
      * the exact HAL channel-to-physical-capsule mapping, preventing inverted Top/Bottom channels
      * and enabling 3rd Rear Camera mic awareness.

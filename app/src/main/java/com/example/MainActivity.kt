@@ -164,6 +164,7 @@ private fun NoMicNoWorriesApp(
             when (event) {
                 Lifecycle.Event.ON_START -> {
                     StreamSessionState.setUiForegrounded(true)
+                    viewModel.onUiForegroundChanged(true)
                     hasMicPermission = ContextCompat.checkSelfPermission(
                         context,
                         Manifest.permission.RECORD_AUDIO
@@ -172,6 +173,7 @@ private fun NoMicNoWorriesApp(
                 }
                 Lifecycle.Event.ON_STOP -> {
                     StreamSessionState.setUiForegrounded(false)
+                    viewModel.onUiForegroundChanged(false)
                 }
                 else -> Unit
             }

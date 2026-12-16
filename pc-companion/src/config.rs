@@ -17,16 +17,16 @@ impl VoiceCleanMode {
     pub fn label(self) -> &'static str {
         match self {
             Self::PurePass => "PURE PASS",
-            Self::MultiMicBeam => "MULTI-MIC BEAM",
-            Self::StudioNr => "STUDIO NR",
+            Self::MultiMicBeam => "ANC BEAM",
+            Self::StudioNr => "STUDIO PRO",
         }
     }
 
     pub fn subtitle(self) -> &'static str {
         match self {
-            Self::PurePass => "Zero-artifact clean voice engineered for NVIDIA Broadcast & Discord Krisp",
-            Self::MultiMicBeam => "Hardware multi-mic proximity focus (+6-12 dB cleaner voice before AI denoisers)",
-            Self::StudioNr => "Full STFT multi-mic noise cancellation (for apps without NVIDIA/Discord NR)",
+            Self::PurePass => "Zero-artifact 45Hz+ pure voice pass for NVIDIA Broadcast & Discord Krisp",
+            Self::MultiMicBeam => "ANC-earphone dual/tri-mic anti-phase FD-GSC + Bass-Lock warmth (full voice, zero tinny loss)",
+            Self::StudioNr => "Deep -30 dB multi-mic MMSE-LSA studio cancellation + broadcast warmth contour",
         }
     }
 }

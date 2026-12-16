@@ -29,6 +29,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -64,6 +66,8 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
     private var userManuallyStopped: Boolean = false
     @Volatile
     private var autoConnectInFlight: Boolean = false
+    @Volatile
+    private var uiForegrounded: Boolean = true
 
     private val discoveryManager = LanDiscoveryManager(
         scope = viewModelScope,
@@ -86,6 +90,14 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
             resolvedPhoneId = repo.ensurePhoneDeviceId()
             discoveryManager.start()
         }
+        viewModelScope.launch {
+            telemetry
+                .map { it.status == StreamStatus.STREAMING || it.status == StreamStatus.STARTING }
+                .distinctUntilChanged()
+                .collect { live ->
+                    discoveryManager.setPowerState(streaming = live, foregrounded = uiForegrounded)
+                }
+        }
     }
 
     override fun onCleared() {
@@ -93,9 +105,21 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
         super.onCleared()
     }
 
+    fun onUiForegroundChanged(foregrounded: Boolean) {
+        uiForegrounded = foregrounded
+        val live = telemetry.value.status == StreamStatus.STREAMING ||
+            telemetry.value.status == StreamStatus.STARTING
+        discoveryManager.setPowerState(streaming = live, foregrounded = foregrounded)
+        if (foregrounded && !live) {
+            discoveryManager.triggerImmediateScan()
+        }
+    }
+
     fun reprobeHardware() {
         _probe.value = HardwareMicProber.probe(getApplication())
-        discoveryManager.triggerImmediateScan()
+        if (telemetry.value.status != StreamStatus.STREAMING) {
+            discoveryManager.triggerImmediateScan()
+        }
     }
 
     fun refreshLanDiscovery() {
@@ -330,8 +354,8 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
     fun selectAudioSource(source: AudioSourceOption) {
         updateAndRestartIfLive { current ->
             val smartGain = when {
-                source == AudioSourceOption.UNPROCESSED && current.preampGainDb == 0 -> 24
-                source != AudioSourceOption.UNPROCESSED && current.audioSource == AudioSourceOption.UNPROCESSED && current.preampGainDb == 24 -> 0
+                source == AudioSourceOption.UNPROCESSED && current.preampGainDb == 0 -> 12
+                source != AudioSourceOption.UNPROCESSED && current.audioSource == AudioSourceOption.UNPROCESSED -> 0
                 else -> current.preampGainDb
             }
             current.copy(audioSource = source, preampGainDb = smartGain)

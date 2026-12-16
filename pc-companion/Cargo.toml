@@ -1,6 +1,6 @@
 [package]
 name = "nomic-noworries-pc"
-version = "2.0.0"
+version = "2.1.0"
 edition = "2024"
 description = "Ultra-low-latency Rust + GPUI Windows PC Studio companion for NoMic NoWorries"
 
@@ -23,8 +23,12 @@ tray-icon = "0.19"
 winreg = "0.52"
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
+    "Win32_System_LibraryLoader",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
 
 [profile.release]
 opt-level = 3

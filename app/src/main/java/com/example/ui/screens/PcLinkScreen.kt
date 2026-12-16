@@ -1,10 +1,18 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -13,6 +21,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -41,6 +50,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -51,7 +64,9 @@ import com.example.model.PairedPcDevice
 import com.example.model.SavedHostPreset
 import com.example.model.StreamConfig
 import com.example.ui.components.HardwarePill
+import com.example.ui.theme.DotMatrixFontFamily
 import com.example.ui.theme.EtchedBorder
+import com.example.ui.theme.GlyphWhite
 import com.example.ui.theme.InkMuted
 import com.example.ui.theme.InkPrimary
 import com.example.ui.theme.InkSecondary
@@ -60,14 +75,14 @@ import com.example.ui.theme.ObsidianChassis
 import com.example.ui.theme.OscilloscopeCyan
 import com.example.ui.theme.SignalEmerald
 import com.example.ui.theme.SignalEmeraldDark
+import com.example.ui.theme.TitaniumSpecular
 import com.example.ui.theme.VuAmber
 
 /**
- * Instant-Connect PC Link drawer:
- * - Zero-config LAN Auto-Detect radar for nearby Windows PCs
- * - 1-tap QR Code Scanner for instant pairing
- * - Paired PCs list with Auto-Connect toggle
- * - Manual IP/Port fallback + Zero-Install Web/OBS URL
+ * Minimal Apple × Nothing PC Link drawer:
+ * - Animated Wi-Fi radar pulse for instant PC discovery
+ * - 1-tap QR scanner & Auto-Connect toggle
+ * - Compact paired chips + clean manual IP/Web fallback
  */
 @Composable
 fun PcLinkSheetContent(
@@ -96,6 +111,17 @@ fun PcLinkSheetContent(
     val webUrl = "http://${probe.localWifiIp ?: "192.168.x.x"}:$webPort"
     val pairedIds = remember(config.pairedPcs) { config.pairedPcs.map { it.pcId }.toSet() }
 
+    val radar = rememberInfiniteTransition(label = "lan_radar")
+    val radarWave by radar.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1600, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "radar_wave"
+    )
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -104,7 +130,7 @@ fun PcLinkSheetContent(
             .padding(bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Header + Phone IP
+        // Minimal Dot-Matrix Header
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -112,16 +138,18 @@ fun PcLinkSheetContent(
         ) {
             Text(
                 text = "PC LINK",
+                fontFamily = DotMatrixFontFamily,
                 style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurface
+                color = GlyphWhite
             )
             HardwarePill(
-                text = probe.localWifiIp ?: "NO WI-FI",
-                accentColor = if (probe.localWifiIp != null) SignalEmerald else VuAmber
+                text = probe.localWifiIp ?: "OFFLINE",
+                accentColor = if (probe.localWifiIp != null) SignalEmerald else VuAmber,
+                showDot = true
             )
         }
 
-        // Primary Instant-Pair Action Row: SCAN PC QR + AUTO-CONNECT + REFRESH LAN
+        // Primary Tactile Row: QR · AUTO · SCAN
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -130,10 +158,10 @@ fun PcLinkSheetContent(
             Button(
                 onClick = onScanQrClick,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = SignalEmerald,
+                    containerColor = GlyphWhite,
                     contentColor = ObsidianChassis
                 ),
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .weight(1.35f)
                     .minimumInteractiveComponentSize()
@@ -141,23 +169,23 @@ fun PcLinkSheetContent(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.QrCodeScanner,
-                    contentDescription = "Scan PC QR code",
+                    contentDescription = "Scan PC QR",
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.size(6.dp))
-                Text(text = "SCAN QR", style = MaterialTheme.typography.labelMedium)
+                Text(text = "QR PAIR", style = MaterialTheme.typography.labelMedium)
             }
 
             Row(
                 modifier = Modifier
-                    .weight(1.1f)
+                    .weight(1.05f)
                     .minimumInteractiveComponentSize()
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(14.dp))
                     .background(if (config.autoConnectPaired) SignalEmeraldDark else MeterWellBlack)
                     .border(
                         1.dp,
                         if (config.autoConnectPaired) SignalEmerald else EtchedBorder,
-                        RoundedCornerShape(10.dp)
+                        RoundedCornerShape(14.dp)
                     )
                     .clickable(onClick = onToggleAutoConnect)
                     .padding(horizontal = 10.dp, vertical = 10.dp)
@@ -173,7 +201,7 @@ fun PcLinkSheetContent(
                 )
                 Spacer(modifier = Modifier.size(5.dp))
                 Text(
-                    text = if (config.autoConnectPaired) "AUTO ON" else "AUTO OFF",
+                    text = if (config.autoConnectPaired) "AUTO" else "MANUAL",
                     style = MaterialTheme.typography.labelSmall,
                     color = if (config.autoConnectPaired) SignalEmerald else InkMuted
                 )
@@ -181,41 +209,67 @@ fun PcLinkSheetContent(
 
             OutlinedButton(
                 onClick = onRefreshDiscovery,
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
                     .testTag("refresh_lan_discovery_button")
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Refresh,
-                    contentDescription = "Scan Wi-Fi for PCs",
+                    contentDescription = "Refresh radar",
+                    tint = GlyphWhite,
                     modifier = Modifier.size(18.dp)
                 )
             }
         }
 
-        // AUTO-DETECTED WINDOWS PCS ON WI-FI
+        // NEARBY PCS RADAR WELL
+        val wellShape = RoundedCornerShape(18.dp)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
+                .clip(wellShape)
                 .background(MeterWellBlack)
-                .border(1.dp, EtchedBorder, RoundedCornerShape(12.dp))
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .border(
+                    1.dp,
+                    Brush.verticalGradient(listOf(TitaniumSpecular.copy(alpha = 0.4f), EtchedBorder)),
+                    wellShape
+                )
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Canvas(modifier = Modifier.size(16.dp)) {
+                        val c = Offset(size.width / 2f, size.height / 2f)
+                        drawCircle(
+                            color = SignalEmerald.copy(alpha = (1f - radarWave) * 0.7f),
+                            radius = size.minDimension * (0.2f + radarWave * 0.42f),
+                            center = c,
+                            style = Stroke(width = 1.4.dp.toPx())
+                        )
+                        drawCircle(
+                            color = SignalEmerald,
+                            radius = 2.6.dp.toPx(),
+                            center = c
+                        )
+                    }
+                    Text(
+                        text = "RADAR",
+                        fontFamily = DotMatrixFontFamily,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SignalEmerald
+                    )
+                }
                 Text(
-                    text = "NEARBY PCS (AUTO-DETECT)",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = SignalEmerald
-                )
-                Text(
-                    text = if (discoveredPcs.isEmpty()) "SCANNING WI-FI..." else "${discoveredPcs.size} FOUND",
+                    text = if (discoveredPcs.isEmpty()) "SCAN" else "${discoveredPcs.size} PC",
                     style = MaterialTheme.typography.labelSmall,
                     color = if (discoveredPcs.isEmpty()) InkMuted else OscilloscopeCyan
                 )
@@ -223,8 +277,8 @@ fun PcLinkSheetContent(
 
             if (discoveredPcs.isEmpty()) {
                 Text(
-                    text = "Open NoMicNoWorries-PC.exe on Windows (same Wi-Fi) — it appears here automatically.",
-                    style = MaterialTheme.typography.bodySmall,
+                    text = "SAME WI-FI · AUTO",
+                    style = MaterialTheme.typography.labelSmall,
                     color = InkMuted
                 )
             } else {
@@ -235,12 +289,12 @@ fun PcLinkSheetContent(
                         modifier = Modifier
                             .fillMaxWidth()
                             .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(14.dp))
                             .background(if (isActiveTarget) SignalEmeraldDark else ObsidianChassis)
                             .border(
                                 1.dp,
                                 if (isActiveTarget) SignalEmerald else EtchedBorder,
-                                RoundedCornerShape(10.dp)
+                                RoundedCornerShape(14.dp)
                             )
                             .clickable { onPairAndConnectPc(pc) }
                             .padding(horizontal = 12.dp, vertical = 10.dp)
@@ -256,8 +310,8 @@ fun PcLinkSheetContent(
                             Icon(
                                 imageVector = Icons.Rounded.Computer,
                                 contentDescription = null,
-                                tint = if (isPaired) SignalEmerald else OscilloscopeCyan,
-                                modifier = Modifier.size(20.dp)
+                                tint = if (isPaired) SignalEmerald else GlyphWhite,
+                                modifier = Modifier.size(18.dp)
                             )
                             Column {
                                 Text(
@@ -266,7 +320,7 @@ fun PcLinkSheetContent(
                                     color = InkPrimary
                                 )
                                 Text(
-                                    text = "${pc.ip}:${pc.port}",
+                                    text = pc.ip,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = InkMuted
                                 )
@@ -281,54 +335,47 @@ fun PcLinkSheetContent(
             }
         }
 
-        // PAIRED PCS LIST
+        // PAIRED CHIPS
         if (config.pairedPcs.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = "PAIRED PCS",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = InkMuted
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    config.pairedPcs.forEach { paired ->
-                        val active = paired.lastIp == config.targetIp && config.outputMode == OutputMode.RMIC_STUDIO_WIFI
-                        Row(
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                config.pairedPcs.forEach { paired ->
+                    val active = paired.lastIp == config.targetIp && config.outputMode == OutputMode.RMIC_STUDIO_WIFI
+                    Row(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(CircleShape)
+                            .background(if (active) SignalEmeraldDark else MeterWellBlack)
+                            .border(1.dp, if (active) SignalEmerald else EtchedBorder, CircleShape)
+                            .clickable { onConnectPairedPc(paired) }
+                            .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp)
+                            .testTag("paired_pc_${paired.pcId}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = paired.pcName,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (active) SignalEmerald else InkSecondary
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Unpair PC",
+                            tint = InkMuted,
                             modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (active) SignalEmeraldDark else MeterWellBlack)
-                                .border(1.dp, if (active) SignalEmerald else EtchedBorder, RoundedCornerShape(10.dp))
-                                .clickable { onConnectPairedPc(paired) }
-                                .padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
-                                .testTag("paired_pc_${paired.pcId}"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = paired.pcName,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (active) SignalEmerald else InkSecondary
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Unpair PC",
-                                tint = InkMuted,
-                                modifier = Modifier
-                                    .size(14.dp)
-                                    .clickable { onRemovePairedPc(paired.pcId) }
-                            )
-                        }
+                                .size(14.dp)
+                                .clickable { onRemovePairedPc(paired.pcId) }
+                        )
                     }
                 }
             }
         }
 
-        // Manual IP / Port Fallback (for VBAN / static setups)
+        // Manual IP / Port
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -339,7 +386,7 @@ fun PcLinkSheetContent(
                     ipField = it
                     onUpdateNetwork(it, portField, streamNameField)
                 },
-                label = { Text("Manual PC IP") },
+                label = { Text("IP") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 modifier = Modifier.weight(1.7f).testTag("pc_ip_input")
@@ -351,7 +398,7 @@ fun PcLinkSheetContent(
                     portField = digits
                     onUpdateNetwork(ipField, digits, streamNameField)
                 },
-                label = { Text("Port") },
+                label = { Text("PORT") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.weight(1f).testTag("pc_port_input")
@@ -370,7 +417,7 @@ fun PcLinkSheetContent(
                     streamNameField = clean
                     onUpdateNetwork(ipField, portField, clean)
                 },
-                label = { Text("VBAN Name") },
+                label = { Text("VBAN") },
                 singleLine = true,
                 modifier = Modifier.weight(1.2f).testTag("vban_stream_name_input")
             )
@@ -379,12 +426,14 @@ fun PcLinkSheetContent(
                     val presetMode = if (config.outputMode.requiresTargetIp) config.outputMode else OutputMode.RMIC_STUDIO_WIFI
                     onSavePreset("", ipField, portField, presetMode)
                 },
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.minimumInteractiveComponentSize().testTag("save_host_preset_button")
             ) {
                 Icon(Icons.Rounded.BookmarkAdd, contentDescription = "Save host", modifier = Modifier.size(18.dp))
             }
             OutlinedButton(
                 onClick = onTestUdpPing,
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.minimumInteractiveComponentSize().testTag("test_udp_ping_button")
             ) {
                 Icon(Icons.Rounded.NetworkPing, contentDescription = "Ping PC", modifier = Modifier.size(18.dp))
@@ -411,9 +460,9 @@ fun PcLinkSheetContent(
                     Row(
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(CircleShape)
                             .background(if (active) SignalEmeraldDark else MeterWellBlack)
-                            .border(1.dp, if (active) SignalEmerald else EtchedBorder, RoundedCornerShape(10.dp))
+                            .border(1.dp, if (active) SignalEmerald else EtchedBorder, CircleShape)
                             .clickable { onApplyPreset(preset) }
                             .padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -437,36 +486,27 @@ fun PcLinkSheetContent(
             }
         }
 
-        // Zero-Install Web / OBS URL
+        // Compact Web/OBS Copy Pill
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(14.dp))
                 .background(MeterWellBlack)
-                .border(1.dp, EtchedBorder, RoundedCornerShape(12.dp))
+                .border(1.dp, EtchedBorder, RoundedCornerShape(14.dp))
                 .clickable { onCopyText(webUrl, "URL copied") }
                 .padding(horizontal = 14.dp, vertical = 12.dp)
                 .testTag("copy_web_obs_url_button"),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(text = "WEB / OBS (ZERO INSTALL)", style = MaterialTheme.typography.labelSmall, color = InkMuted)
-                Text(text = webUrl, style = MaterialTheme.typography.labelMedium, color = OscilloscopeCyan)
-            }
+            Text(text = webUrl, style = MaterialTheme.typography.labelMedium, color = OscilloscopeCyan)
             Icon(
                 imageVector = Icons.Rounded.ContentCopy,
                 contentDescription = "Copy URL",
                 tint = OscilloscopeCyan,
-                modifier = Modifier.size(18.dp)
+                modifier = Modifier.size(16.dp)
             )
         }
-
-        Text(
-            text = "PC App: Rust + GPUI native studio (Pure Pass for NVIDIA Broadcast & Discord Krisp)",
-            style = MaterialTheme.typography.labelSmall,
-            color = InkMuted
-        )
 
         Spacer(modifier = Modifier.height(6.dp))
     }

@@ -22,8 +22,13 @@ class ExampleUnitTest {
     fun defaultConfig_hasExpectedStudioDefaults() {
         val config = StreamConfig()
         assertEquals(30, config.autoShutdownMinutes)
-        assertEquals(24, config.preampGainDb)
+        assertEquals(0, config.preampGainDb)
+        assertEquals(false, config.autoLevelBoost)
+        assertEquals(192, config.samplesPerPacket)
+        assertEquals(com.example.model.AudioSourceOption.VOICE_RECOGNITION, config.audioSource)
+        assertEquals(com.example.model.BitDepthOption.PCM_24_PACKED, config.bitDepth)
         assertEquals(3, ChannelModeOption.MULTI_MIC_PROBE.requestedChannels)
+        assertEquals(1, config.copy(phoneDspMode = PhoneDspMode.NATURAL).effectiveTxChannels(3))
     }
 
     @Test
@@ -153,6 +158,96 @@ class ExampleUnitTest {
         assertEquals("192.168.1.42", parsed.ip)
         assertEquals(6985, parsed.port)
         assertEquals("K7M9P2", parsed.pairToken)
+    }
+
+    @Test
+    fun ancBeam_cancelsFarFieldNoisePreservesWarmBassAndPacksMono() {
+        val processor = StudioAudioProcessor(
+            sampleRateHz = 48_000,
+            channels = 3,
+            channelPermutation = intArrayOf(0, 1, 2),
+            basePreampGainDb = 0,
+            autoLevelBoost = false,
+            dspMode = PhoneDspMode.NATURAL // ANC BEAM
+        )
+        val rng = Random(99)
+        val blockFrames = 192
+        val inBuf = java.nio.ByteBuffer.allocateDirect(blockFrames * 3 * 4)
+            .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        val monoOut = java.nio.ByteBuffer.allocateDirect(blockFrames * 4)
+            .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+
+        // Phase 1: Train & measure correlated far-field room noise across all 3 capsules (~320 ms)
+        var noiseInSq = 0.0
+        var noiseOutSq = 0.0
+        var noiseCount = 0
+        for (b in 0 until 80) {
+            for (f in 0 until blockFrames) {
+                val room = (rng.nextDouble() * 2.0 - 1.0).toFloat() * 0.08f
+                val m0 = room + (rng.nextDouble() * 2.0 - 1.0).toFloat() * 0.008f
+                val m1 = room * 1.02f + (rng.nextDouble() * 2.0 - 1.0).toFloat() * 0.008f
+                val m2 = room * 0.98f + (rng.nextDouble() * 2.0 - 1.0).toFloat() * 0.008f
+                val base = f * 12
+                inBuf.putFloat(base, m0)
+                inBuf.putFloat(base + 4, m1)
+                inBuf.putFloat(base + 8, m2)
+                if (b >= 60) {
+                    noiseInSq += m0 * m0
+                    noiseCount++
+                }
+            }
+            processor.processFloatBufferInPlace(inBuf, blockFrames, monoOut)
+            if (b >= 60) {
+                for (f in 0 until blockFrames) {
+                    val o = monoOut.getFloat(f * 4)
+                    noiseOutSq += o * o
+                }
+            }
+        }
+        val noiseInRms = sqrt(noiseInSq / noiseCount)
+        val noiseOutRms = sqrt(noiseOutSq / noiseCount)
+        assertTrue(
+            "Expected ANC Beam far-field suppression (out < 0.45 * in), in=$noiseInRms out=$noiseOutRms",
+            noiseOutRms < noiseInRms * 0.45
+        )
+
+        // Phase 2: Speak near-field warm vocal chest fundamental (160 Hz) + harmonic (480 Hz)
+        // Voice arrives loud at bottom mic (Ch0) and ~12 dB quieter at top/rear mics (Ch1/Ch2)
+        var voiceInSq = 0.0
+        var voiceOutSq = 0.0
+        var voiceCount = 0
+        var sampleIdx = 0
+        for (b in 0 until 45) {
+            for (f in 0 until blockFrames) {
+                val t = sampleIdx.toDouble() / 48_000.0
+                sampleIdx++
+                val voice = (0.22 * sin(2.0 * PI * 160.0 * t) + 0.08 * sin(2.0 * PI * 480.0 * t)).toFloat()
+                val m0 = voice
+                val m1 = voice * 0.25f
+                val m2 = voice * 0.20f
+                val base = f * 12
+                inBuf.putFloat(base, m0)
+                inBuf.putFloat(base + 4, m1)
+                inBuf.putFloat(base + 8, m2)
+                if (b >= 20) {
+                    voiceInSq += m0 * m0
+                    voiceCount++
+                }
+            }
+            processor.processFloatBufferInPlace(inBuf, blockFrames, monoOut)
+            if (b >= 20) {
+                for (f in 0 until blockFrames) {
+                    val o = monoOut.getFloat(f * 4)
+                    voiceOutSq += o * o
+                }
+            }
+        }
+        val voiceInRms = sqrt(voiceInSq / voiceCount)
+        val voiceOutRms = sqrt(voiceOutSq / voiceCount)
+        assertTrue(
+            "Expected warm 160 Hz vocal bass preserved (out >= 0.85 * in), in=$voiceInRms out=$voiceOutRms",
+            voiceOutRms >= voiceInRms * 0.85
+        )
     }
 
     @Test

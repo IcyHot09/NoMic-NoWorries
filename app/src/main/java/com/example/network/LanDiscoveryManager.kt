@@ -43,6 +43,15 @@ class LanDiscoveryManager(
     private val seenMap = ConcurrentHashMap<String, DiscoveredPc>()
     private var listenJob: Job? = null
     private var broadcastJob: Job? = null
+    @Volatile
+    private var isStreamingActive: Boolean = false
+    @Volatile
+    private var isUiForegrounded: Boolean = true
+
+    fun setPowerState(streaming: Boolean, foregrounded: Boolean) {
+        isStreamingActive = streaming
+        isUiForegrounded = foregrounded
+    }
 
     fun start() {
         if (listenJob?.isActive == true) return
@@ -53,7 +62,7 @@ class LanDiscoveryManager(
                 socket = DatagramSocket(null).apply {
                     reuseAddress = true
                     broadcast = true
-                    soTimeout = 1000
+                    soTimeout = 2500
                     bind(InetSocketAddress(DISCOVERY_PORT))
                 }
                 val buf = ByteArray(1024)
@@ -80,9 +89,24 @@ class LanDiscoveryManager(
 
         broadcastJob = scope.launch(Dispatchers.IO) {
             while (isActive) {
-                sendPhoneBeaconAndDiscover()
-                pruneStalePcs()
-                delay(2500L)
+                val streaming = isStreamingActive
+                val foreground = isUiForegrounded
+                if (streaming) {
+                    // Pause UDP discovery broadcasts while audio stream is live (saves Wi-Fi radio battery)
+                    pruneStalePcs()
+                    delay(5_000L)
+                } else if (!foreground) {
+                    // Background standby: only emit a slow 15s keep-alive if paired PCs exist for auto-connect
+                    if (pairedPcIdsProvider().isNotEmpty()) {
+                        sendPhoneBeaconAndDiscover()
+                    }
+                    pruneStalePcs()
+                    delay(15_000L)
+                } else {
+                    sendPhoneBeaconAndDiscover()
+                    pruneStalePcs()
+                    delay(2_500L)
+                }
             }
         }
     }

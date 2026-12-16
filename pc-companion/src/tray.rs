@@ -1,4 +1,4 @@
-//! Native Windows System Tray (Status Bar) + Win32 Window Hide/Show manager.
+//! Native Windows System Tray (Status Bar) + Win32 Window Hide/Show + Window Icon manager.
 //! Runs its own tiny Win32 message pump on a background thread so GPUI stays 100% decoupled.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,6 +22,44 @@ pub fn spawn_system_tray(window_title: &'static str) {
         let _ = window_title;
     }
 }
+
+/// Applies the embedded PE executable icon (`assets/app_icon.ico`) directly to the GPUI Win32
+/// window titlebar & taskbar button so Windows Explorer, Taskbar, Alt+Tab, and Tray all match.
+#[cfg(windows)]
+pub fn apply_window_icon(window_title: &str) {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, LoadImageW, SendMessageW, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTSIZE,
+        LR_SHARED, WM_SETICON,
+    };
+
+    let wide = to_wide_null(window_title);
+    unsafe {
+        let hwnd = FindWindowW(std::ptr::null(), wide.as_ptr());
+        if hwnd.is_null() {
+            return;
+        }
+        let hinst = GetModuleHandleW(std::ptr::null());
+        // winresource registers the primary application icon under resource ordinal #1
+        let res_id = 1usize as *const u16;
+        let big = LoadImageW(hinst, res_id, IMAGE_ICON, 48, 48, LR_SHARED);
+        let small = LoadImageW(hinst, res_id, IMAGE_ICON, 16, 16, LR_SHARED);
+        let fallback = LoadImageW(hinst, res_id, IMAGE_ICON, 0, 0, LR_DEFAULTSIZE | LR_SHARED);
+        if !big.is_null() {
+            SendMessageW(hwnd, WM_SETICON, ICON_BIG as usize, big as isize);
+        } else if !fallback.is_null() {
+            SendMessageW(hwnd, WM_SETICON, ICON_BIG as usize, fallback as isize);
+        }
+        if !small.is_null() {
+            SendMessageW(hwnd, WM_SETICON, ICON_SMALL as usize, small as isize);
+        } else if !fallback.is_null() {
+            SendMessageW(hwnd, WM_SETICON, ICON_SMALL as usize, fallback as isize);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn apply_window_icon(_window_title: &str) {}
 
 #[cfg(windows)]
 pub fn hide_main_window(window_title: &str) {
@@ -66,8 +104,8 @@ fn run_windows_tray_loop(window_title: &'static str) {
     };
 
     let menu = Menu::new();
-    let open_item = MenuItem::new("Open NoMic NoWorries", true, None);
-    let mute_item = MenuItem::new("Toggle Mute Mic", true, None);
+    let open_item = MenuItem::new("Open NoMic", true, None);
+    let mute_item = MenuItem::new("Mute / Unmute", true, None);
     let sep = PredefinedMenuItem::separator();
     let quit_item = MenuItem::new("Quit", true, None);
 
@@ -76,10 +114,10 @@ fn run_windows_tray_loop(window_title: &'static str) {
     let _ = menu.append(&sep);
     let _ = menu.append(&quit_item);
 
-    let icon = build_procedural_mic_icon();
+    let icon = build_embedded_mic_tray_icon();
     let _tray = match TrayIconBuilder::new()
         .with_menu(Box::new(menu))
-        .with_tooltip("NoMic NoWorries — PC Studio")
+        .with_tooltip("NoMic NoWorries")
         .with_icon(icon)
         .build()
     {
@@ -97,7 +135,6 @@ fn run_windows_tray_loop(window_title: &'static str) {
             break;
         }
 
-        // Pump Win32 tray window messages
         unsafe {
             while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
                 TranslateMessage(&msg);
@@ -139,42 +176,10 @@ fn run_windows_tray_loop(window_title: &'static str) {
 }
 
 #[cfg(windows)]
-fn build_procedural_mic_icon() -> tray_icon::Icon {
-    // Crisp 32x32 Mint-on-Obsidian studio condenser capsule icon (zero external asset files!)
-    const SIZE: usize = 32;
-    let mut rgba = vec![0u8; SIZE * SIZE * 4];
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let dx = x as f32 - 15.5;
-            let dy = y as f32 - 15.5;
-            let dist = (dx * dx + dy * dy).sqrt();
-
-            let (r, g, b, a) = if dist > 15.2 {
-                (0, 0, 0, 0)
-            } else if dist > 13.6 {
-                // Emerald ring border (#22E58B)
-                (0x22, 0xE5, 0x8B, 0xFF)
-            } else {
-                // Inner obsidian circle + studio mic silhouette
-                let in_capsule = dx.abs() <= 4.0 && y >= 7 && y <= 18;
-                let in_arc = dist >= 5.8 && dist <= 7.4 && y >= 14 && y <= 22;
-                let in_stem = dx.abs() <= 1.2 && y >= 21 && y <= 25;
-                let in_base = dx.abs() <= 4.5 && y >= 25 && y <= 26;
-                if in_capsule || in_arc || in_stem || in_base {
-                    (0x22, 0xE5, 0x8B, 0xFF)
-                } else {
-                    (0x0D, 0x11, 0x17, 0xFF)
-                }
-            };
-
-            let i = (y * SIZE + x) * 4;
-            rgba[i] = r;
-            rgba[i + 1] = g;
-            rgba[i + 2] = b;
-            rgba[i + 3] = a;
-        }
-    }
-    tray_icon::Icon::from_rgba(rgba, SIZE as u32, SIZE as u32).expect("valid procedural tray icon")
+fn build_embedded_mic_tray_icon() -> tray_icon::Icon {
+    // High-craft 32x32 rounded studio condenser mic icon matching the Android launcher icon 1:1
+    const RAW_RGBA: &[u8] = include_bytes!("../assets/tray_icon_32.rgba");
+    tray_icon::Icon::from_rgba(RAW_RGBA.to_vec(), 32, 32).expect("valid embedded 32x32 tray icon")
 }
 
 #[cfg(windows)]

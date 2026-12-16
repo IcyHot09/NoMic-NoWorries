@@ -45,17 +45,17 @@ enum class AudioSourceOption(
     UNPROCESSED(
         label = "UNPROCESSED",
         badge = "RAW",
-        description = "Pure studio signal with float preamp makeup gain (+24 dB default) and zero OEM distortion."
+        description = "Flat measurement ADC path (-36 dBFS). Needs digital gain which raises electronic hiss on most phones."
     ),
     VOICE_RECOGNITION(
         label = "VOICE_RECOGNITION",
         badge = "VOICE",
-        description = "Clean voice path with OEM preamp active; minimal processing on most phones."
+        description = "Hardware analog PGA preamp with AGC/NS off by CDD — lowest static floor for NVIDIA Broadcast & Discord."
     ),
     CAMCORDER(
         label = "CAMCORDER",
         badge = "CAM",
-        description = "Video mic path; unlocks stereo & rear camera capsule on many devices."
+        description = "Video mic path; unlocks stereo & rear camera capsule on phones where RAW/VOICE mute the 3rd mic."
     )
 }
 
@@ -90,8 +90,8 @@ enum class PrimaryMicChoice(val shortLabel: String) {
 
 enum class PhoneDspMode(val shortLabel: String) {
     OFF("OFF (PC)"),
-    NATURAL("NATURAL"),
-    STUDIO("STUDIO")
+    NATURAL("ANC BEAM"),
+    STUDIO("STUDIO PRO")
 }
 
 enum class MicPhysicalRole(val shortLabel: String) {
@@ -158,14 +158,14 @@ data class StreamConfig(
     val targetIp: String = "192.168.1.100",
     val port: Int = 6985,
     val streamName: String = "NoMic",
-    val audioSource: AudioSourceOption = AudioSourceOption.UNPROCESSED,
+    val audioSource: AudioSourceOption = AudioSourceOption.VOICE_RECOGNITION,
     val channelMode: ChannelModeOption = ChannelModeOption.MULTI_MIC_PROBE,
     val sampleRateHz: Int = 48000,
-    val bitDepth: BitDepthOption = BitDepthOption.PCM_16,
-    val samplesPerPacket: Int = 128,
+    val bitDepth: BitDepthOption = BitDepthOption.PCM_24_PACKED,
+    val samplesPerPacket: Int = 192,
     val preferredInputDeviceId: Int? = null,
-    val preampGainDb: Int = 24,
-    val autoLevelBoost: Boolean = true,
+    val preampGainDb: Int = 0,
+    val autoLevelBoost: Boolean = false,
     val primaryMicChoice: PrimaryMicChoice = PrimaryMicChoice.AUTO,
     val phoneDspMode: PhoneDspMode = PhoneDspMode.OFF,
     val autoShutdownMinutes: Int = 30,
@@ -177,6 +177,9 @@ data class StreamConfig(
         SavedHostPreset("Studio PC (VBAN)", "192.168.1.100", 6980, OutputMode.VBAN_WIFI)
     )
 ) {
+    fun effectiveTxChannels(capturedChannels: Int = channelMode.requestedChannels): Int =
+        if (phoneDspMode != PhoneDspMode.OFF) 1 else capturedChannels
+
     fun headerBytes(): Int = when (outputMode) {
         OutputMode.VBAN_WIFI -> 28
         OutputMode.RMIC_STUDIO_WIFI -> 24
@@ -184,18 +187,18 @@ data class StreamConfig(
         OutputMode.WIRED_LINE_OUT -> 0
     }
 
-    fun estimatedPayloadBytes(channels: Int = channelMode.requestedChannels): Int =
+    fun estimatedPayloadBytes(channels: Int = effectiveTxChannels()): Int =
         samplesPerPacket * channels * bitDepth.bytesPerSample
 
-    fun estimatedTotalUdpBytes(channels: Int = channelMode.requestedChannels): Int =
+    fun estimatedTotalUdpBytes(channels: Int = effectiveTxChannels()): Int =
         headerBytes() + estimatedPayloadBytes(channels)
 
-    fun isMtuSafe(channels: Int = channelMode.requestedChannels): Boolean =
+    fun isMtuSafe(channels: Int = effectiveTxChannels()): Boolean =
         estimatedTotalUdpBytes(channels) <= 1400
 
     fun frameDurationMs(): Float = (samplesPerPacket.toFloat() / sampleRateHz.toFloat()) * 1000f
 
-    fun estimatedBitrateKbps(channels: Int = channelMode.requestedChannels): Int {
+    fun estimatedBitrateKbps(channels: Int = effectiveTxChannels()): Int {
         val bitsPerSecond = sampleRateHz.toLong() * channels * bitDepth.bytesPerSample * 8L
         return (bitsPerSecond / 1000L).toInt()
     }
@@ -247,11 +250,11 @@ data class StreamTelemetry(
     val status: StreamStatus = StreamStatus.STANDBY,
     val activeMode: OutputMode = OutputMode.VBAN_WIFI,
     val activeEndpointLabel: String = "",
-    val activeSourceLabel: String = "UNPROCESSED",
+    val activeSourceLabel: String = "VOICE_RECOGNITION",
     val activeChannelCount: Int = 2,
     val activeSampleRateHz: Int = 48000,
-    val activeBitDepth: BitDepthOption = BitDepthOption.PCM_16,
-    val activeSamplesPerPacket: Int = 128,
+    val activeBitDepth: BitDepthOption = BitDepthOption.PCM_24_PACKED,
+    val activeSamplesPerPacket: Int = 192,
     val connectedWebClients: Int = 0,
     val fallbackNotice: String? = null,
     val errorMessage: String? = null,

@@ -11,16 +11,16 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -34,40 +34,51 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
 import com.example.audio.LiveMeterSnapshot
 import com.example.model.OutputMode
 import com.example.model.StreamStatus
 import com.example.ui.theme.BroadcastCrimson
+import com.example.ui.theme.DotMatrixFontFamily
 import com.example.ui.theme.EtchedBorder
+import com.example.ui.theme.GlyphWhite
 import com.example.ui.theme.InkMuted
-import com.example.ui.theme.InkPrimary
 import com.example.ui.theme.InkSecondary
+import com.example.ui.theme.LedOffSegment
 import com.example.ui.theme.MeterWellBlack
+import com.example.ui.theme.ObsidianChassis
 import com.example.ui.theme.OscilloscopeCyan
+import com.example.ui.theme.RackPanelDark
 import com.example.ui.theme.SignalEmerald
+import com.example.ui.theme.TitaniumSpecular
 import com.example.ui.theme.VuAmber
 import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.PI
@@ -75,13 +86,13 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * Tactile, physical real-world large-diaphragm studio condenser microphone.
+ * Unorthodox Apple Pro × Nothing tactile 3D studio acoustic monolith.
  *
- * - Tap the woven acoustic mesh capsule to toggle ON AIR / STANDBY (with haptic click).
- * - Inner condenser core illuminates and breathes live with voice energy (CH1 emerald -> amber -> crimson).
- * - Dual luminous radial VU arcs wrap the left (CH1 voice) and right (CH2 ambient ref) sides of the head.
- * - Engraved OLED micro-window on the body displays the active link (tap to edit PC target).
- * - Physical detented rotary selector dial switches cleanly between VBAN · RMIC · WEB · AUX.
+ * - Real photorealistic gunmetal woven condenser mesh + golden brass diaphragm texture.
+ * - True 3D perspective press/tilt physics with spring rebound + acoustic ripple rings.
+ * - 40-segment Nothing Glyph LED ring orbiting the capsule (Left: Voice, Right: Ambient, Top: Tally).
+ * - Brushed titanium monolith body with recessed sapphire dot-matrix OLED strip.
+ * - Machined 3D knurled aluminum rotary selector wheel with spring detents.
  */
 @Composable
 fun RealWorldStudioMic(
@@ -103,12 +114,12 @@ fun RealWorldStudioMic(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp),
+            .padding(horizontal = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
+        verticalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterVertically)
     ) {
-        // === 1. LIVING ACOUSTIC CAPSULE HEAD (TAP TO TOGGLE ON AIR) ===
-        InteractiveMicCapsuleHead(
+        // === 1. LIVING 3D PHOTO-MESH CAPSULE + NOTHING GLYPH LED RING ===
+        Interactive3DGlyphCapsule(
             isLive = isLive,
             isStarting = isStarting,
             metersFlow = metersFlow,
@@ -116,99 +127,75 @@ fun RealWorldStudioMic(
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 onToggleLive()
             },
-            onResetClip = onResetClip
+            onResetClip = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onResetClip()
+            }
         )
 
-        // === 2. MACHINED ANODIZED MICROPHONE CHASSIS ===
+        // === 2. SCULPTED BRUSHED TITANIUM CONSOLE BLOCK ===
+        val chassisShape = RoundedCornerShape(28.dp)
         Box(
             modifier = Modifier
-                .width(236.dp)
-                .clip(
-                    RoundedCornerShape(
-                        topStart = 10.dp,
-                        topEnd = 10.dp,
-                        bottomStart = 42.dp,
-                        bottomEnd = 42.dp
-                    )
+                .width(274.dp)
+                .shadow(
+                    elevation = 24.dp,
+                    shape = chassisShape,
+                    ambientColor = Color.Black,
+                    spotColor = if (isLive) BroadcastCrimson.copy(alpha = 0.28f) else Color.Black
                 )
-                .background(
-                    Brush.horizontalGradient(
-                        0.00f to Color(0xFF101319),
-                        0.22f to Color(0xFF232934),
-                        0.48f to Color(0xFF1A1F28),
-                        0.82f to Color(0xFF12161D),
-                        1.00f to Color(0xFF0B0E13)
-                    )
-                )
+                .clip(chassisShape)
+                .background(RackPanelDark)
                 .border(
                     width = 1.dp,
                     brush = Brush.verticalGradient(
-                        colors = listOf(Color(0xFF3A4354), Color(0xFF1B202A))
+                        colors = listOf(TitaniumSpecular.copy(alpha = 0.65f), Color(0xFF14171F))
                     ),
-                    shape = RoundedCornerShape(
-                        topStart = 10.dp,
-                        topEnd = 10.dp,
-                        bottomStart = 42.dp,
-                        bottomEnd = 42.dp
-                    )
+                    shape = chassisShape
                 )
-                .padding(top = 16.dp, bottom = 22.dp, start = 18.dp, end = 18.dp)
         ) {
+            // Subtle photorealistic bead-blasted brushed titanium texture overlay
+            Image(
+                painter = painterResource(id = R.drawable.img_brushed_titanium_chassis_1797391602112),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .matchParentSize()
+                    .alpha(0.22f)
+            )
+            // Cylindrical 3D lighting gradient across the titanium face
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(
+                        Brush.horizontalGradient(
+                            0.0f to Color(0xCC090B0E),
+                            0.24f to Color(0x55222732),
+                            0.50f to Color(0x33161A22),
+                            0.78f to Color(0x660E1117),
+                            1.0f to Color(0xDD060709)
+                        )
+                    )
+            )
+
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 18.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(18.dp)
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // Machined Collar Ring Accent
-                val collarGlow by animateColorAsState(
-                    targetValue = when {
-                        isLive -> BroadcastCrimson
-                        isStarting -> VuAmber
-                        else -> Color(0xFF2D3544)
-                    },
-                    animationSpec = tween(250),
-                    label = "collar_glow"
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(0.72f)
-                        .height(3.dp)
-                        .clip(CircleShape)
-                        .background(collarGlow)
+                // Recessed Sapphire-Glass Dot-Matrix OLED Strip (tap -> PC Link)
+                SapphireOledDisplay(
+                    primaryLine = oledPrimaryLine,
+                    secondaryLine = oledSecondaryLine,
+                    isLive = isLive,
+                    isStarting = isStarting,
+                    onClick = onTapOled
                 )
 
-                // Recessed OLED Micro-Display Window (tap to open PC Link)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(MeterWellBlack)
-                        .border(1.dp, Color(0xFF27303E), RoundedCornerShape(10.dp))
-                        .clickable(onClick = onTapOled)
-                        .padding(horizontal = 12.dp, vertical = 9.dp)
-                        .testTag("mic_oled_display"),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        text = oledPrimaryLine,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = if (isLive) SignalEmerald else OscilloscopeCyan,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = oledSecondaryLine,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = InkSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                // Tactile Detented Rotary Mode Dial (VBAN / RMIC / WEB / AUX)
-                RotaryModeDial(
+                // Tactile 3D Knurled Aluminum Rotary Selector (VBAN · PC · WEB · AUX)
+                MachinedRotaryWheel(
                     selectedMode = outputMode,
                     isLive = isLive,
                     onSelectMode = { mode ->
@@ -218,322 +205,469 @@ fun RealWorldStudioMic(
                 )
             }
         }
-
-        // === 3. SHOCK-MOUNT BASE & XLR FOOT ===
-        ShockMountFoot(isLive = isLive)
     }
 }
 
 @Composable
-private fun InteractiveMicCapsuleHead(
+private fun Interactive3DGlyphCapsule(
     isLive: Boolean,
     isStarting: Boolean,
     metersFlow: StateFlow<LiveMeterSnapshot>,
     onToggleLive: () -> Unit,
     onResetClip: () -> Unit
 ) {
-    // Collect 30Hz meters ONLY inside this isolated composable so parent UI never recomposes!
+    val density = LocalDensity.current.density
     val meters by metersFlow.collectAsStateWithLifecycle()
+
+    // 3D physical press + tilt coordinates
+    var isPressed by remember { mutableStateOf(false) }
+    var tiltTargetX by remember { mutableFloatStateOf(0f) }
+    var tiltTargetY by remember { mutableFloatStateOf(0f) }
+
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.945f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "capsule_press_scale"
+    )
+    val rotX by animateFloatAsState(
+        targetValue = if (isPressed) tiltTargetX else 0f,
+        animationSpec = spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMediumLow),
+        label = "capsule_rot_x"
+    )
+    val rotY by animateFloatAsState(
+        targetValue = if (isPressed) tiltTargetY else 0f,
+        animationSpec = spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMediumLow),
+        label = "capsule_rot_y"
+    )
 
     val ch1NormTarget = if (isLive) ((meters.ch1PeakDb + 60f) / 60f).coerceIn(0f, 1f) else 0f
     val ch2NormTarget = if (isLive) ((meters.ch2PeakDb + 60f) / 60f).coerceIn(0f, 1f) else 0f
 
     val ch1Level by animateFloatAsState(
         targetValue = ch1NormTarget,
-        animationSpec = tween(durationMillis = 55),
-        label = "ch1_arc"
+        animationSpec = tween(durationMillis = 48),
+        label = "glyph_ch1"
     )
     val ch2Level by animateFloatAsState(
         targetValue = ch2NormTarget,
-        animationSpec = tween(durationMillis = 55),
-        label = "ch2_arc"
+        animationSpec = tween(durationMillis = 48),
+        label = "glyph_ch2"
     )
 
-    val idlePulseTransition = rememberInfiniteTransition(label = "standby_breath")
-    val standbyBreath by idlePulseTransition.animateFloat(
-        initialValue = 0.25f,
-        targetValue = 0.60f,
+    // Fluid breathing halo & acoustic wave ripple
+    val infinite = rememberInfiniteTransition(label = "capsule_life")
+    val breath by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(2400, easing = FastOutSlowInEasing),
+            animation = tween(2200, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
-        label = "breath_val"
+        label = "breath"
+    )
+    val ripplePhase by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1800, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "ripple"
     )
 
     val isClipped = isLive && (meters.ch1Clipped || meters.ch2Clipped)
 
+    val accentColor by animateColorAsState(
+        targetValue = when {
+            isClipped -> BroadcastCrimson
+            isLive -> BroadcastCrimson
+            isStarting -> VuAmber
+            else -> GlyphWhite
+        },
+        animationSpec = tween(280),
+        label = "capsule_accent"
+    )
+
     Box(
         modifier = Modifier
-            .size(258.dp)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                role = Role.Button,
-                onClick = {
-                    if (isClipped) onResetClip() else onToggleLive()
-                }
-            )
+            .size(286.dp)
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+                rotationX = rotX
+                rotationY = rotY
+                cameraDistance = 14f * density
+            }
+            .pointerInput(isClipped, isLive) {
+                detectTapGestures(
+                    onPress = { offset ->
+                        val cx = size.width / 2f
+                        val cy = size.height / 2f
+                        // Authentic 3D push-tilt: pushing bottom tilts bottom away (+rotX)
+                        tiltTargetX = -((offset.y - cy) / cy).coerceIn(-1f, 1f) * 11f
+                        tiltTargetY = ((offset.x - cx) / cx).coerceIn(-1f, 1f) * 11f
+                        isPressed = true
+                        tryAwaitRelease()
+                        isPressed = false
+                    },
+                    onTap = {
+                        if (isClipped) onResetClip() else onToggleLive()
+                    }
+                )
+            }
             .semantics {
                 contentDescription = if (isLive) {
-                    "Studio microphone live. Tap capsule to mute."
+                    "Live microphone capsule. Tap to stop."
                 } else {
-                    "Studio microphone standby. Tap capsule to go on air."
+                    "Standby microphone capsule. Tap to go live."
                 }
             }
             .testTag("on_air_transport_button"),
         contentAlignment = Alignment.Center
     ) {
+        // LAYER 1: Ambient 3D studio light field + Nothing 40-Segment Glyph LED Ring
         Canvas(modifier = Modifier.fillMaxSize()) {
             val cx = size.width / 2f
-            val cy = size.height * 0.52f
-            val capsuleW = size.width * 0.62f
-            val capsuleH = size.height * 0.80f
-            val left = cx - capsuleW / 2f
-            val top = cy - capsuleH / 2f
+            val cy = size.height / 2f
+            val outerR = size.minDimension / 2f
 
-            // Ambient halo bloom behind mic grille when ON AIR
-            val coreColor = when {
+            // Dynamic voice-reactive acoustic aura bloom
+            val haloColor = when {
                 isClipped -> BroadcastCrimson
-                isLive && ch1Level > 0.72f -> VuAmber
-                isLive -> SignalEmerald
+                isLive && ch1Level > 0.78f -> VuAmber
+                isLive -> BroadcastCrimson
                 isStarting -> VuAmber
-                else -> SignalEmerald
+                else -> GlyphWhite
             }
-            val bloomAlpha = when {
-                isLive -> (0.14f + ch1Level * 0.36f).coerceIn(0.14f, 0.50f)
-                isStarting -> 0.22f
-                else -> 0.04f * standbyBreath
+            val haloAlpha = when {
+                isLive -> (0.14f + ch1Level * 0.34f + breath * 0.05f).coerceIn(0.14f, 0.52f)
+                isStarting -> 0.16f + breath * 0.10f
+                else -> 0.03f + breath * 0.03f
             }
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(coreColor.copy(alpha = bloomAlpha), Color.Transparent),
+                    colors = listOf(haloColor.copy(alpha = haloAlpha), Color.Transparent),
                     center = Offset(cx, cy),
-                    radius = size.width * 0.50f
+                    radius = outerR
                 ),
-                radius = size.width * 0.50f,
+                radius = outerR,
                 center = Offset(cx, cy)
             )
 
-            // Dual Radial VU Arcs hugging the left (CH1 Voice) & right (CH2 Ambient) of the head
-            val arcMargin = 10.dp.toPx()
-            val arcRect = Rect(
-                left = arcMargin,
-                top = arcMargin,
-                right = size.width - arcMargin,
-                bottom = size.height - arcMargin
-            )
-            // Left track (CH1)
-            drawArc(
-                color = Color(0xFF19202B),
-                startAngle = 128f,
-                sweepAngle = 104f,
-                useCenter = false,
-                topLeft = arcRect.topLeft,
-                size = arcRect.size,
-                style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round)
-            )
-            // Right track (CH2)
-            drawArc(
-                color = Color(0xFF19202B),
-                startAngle = 52f,
-                sweepAngle = -104f,
-                useCenter = false,
-                topLeft = arcRect.topLeft,
-                size = arcRect.size,
-                style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round)
-            )
-            if (isLive) {
-                if (ch1Level > 0.01f) {
-                    drawArc(
-                        color = if (ch1Level > 0.88f) BroadcastCrimson else if (ch1Level > 0.70f) VuAmber else SignalEmerald,
-                        startAngle = 128f,
-                        sweepAngle = 104f * ch1Level,
-                        useCenter = false,
-                        topLeft = arcRect.topLeft,
-                        size = arcRect.size,
-                        style = Stroke(width = 4.5.dp.toPx(), cap = StrokeCap.Round)
-                    )
-                }
-                if (ch2Level > 0.01f) {
-                    drawArc(
-                        color = if (ch2Level > 0.88f) BroadcastCrimson else OscilloscopeCyan,
-                        startAngle = 52f,
-                        sweepAngle = -104f * ch2Level,
-                        useCenter = false,
-                        topLeft = arcRect.topLeft,
-                        size = arcRect.size,
-                        style = Stroke(width = 4.5.dp.toPx(), cap = StrokeCap.Round)
-                    )
-                }
-            }
-
-            // Rounded cylindrical condenser capsule silhouette
-            val capsulePath = Path().apply {
-                addRoundRect(
-                    androidx.compose.ui.geometry.RoundRect(
-                        left = left,
-                        top = top,
-                        right = left + capsuleW,
-                        bottom = top + capsuleH,
-                        topLeftCornerRadius = CornerRadius(capsuleW * 0.5f, capsuleW * 0.46f),
-                        topRightCornerRadius = CornerRadius(capsuleW * 0.5f, capsuleW * 0.46f),
-                        bottomLeftCornerRadius = CornerRadius(14.dp.toPx(), 14.dp.toPx()),
-                        bottomRightCornerRadius = CornerRadius(14.dp.toPx(), 14.dp.toPx())
-                    )
+            // Expanding fluid acoustic wave rings when live voice energy is active
+            if (isLive && ch1Level > 0.08f) {
+                val r1 = outerR * (0.72f + ripplePhase * 0.27f)
+                val a1 = ((1f - ripplePhase) * (0.10f + ch1Level * 0.28f)).coerceIn(0f, 0.38f)
+                drawCircle(
+                    color = (if (ch1Level > 0.85f) VuAmber else SignalEmerald).copy(alpha = a1),
+                    radius = r1,
+                    center = Offset(cx, cy),
+                    style = Stroke(width = 1.6.dp.toPx())
                 )
             }
 
-            // Dark acoustic cavity + glowing gold/emerald large-diaphragm capsule inside
-            clipPath(capsulePath) {
-                drawRect(
-                    brush = Brush.horizontalGradient(
-                        0.0f to Color(0xFF0A0C10),
-                        0.32f to Color(0xFF191E27),
-                        0.68f to Color(0xFF141820),
-                        1.0f to Color(0xFF080A0E)
-                    ),
-                    topLeft = Offset(left, top),
-                    size = Size(capsuleW, capsuleH)
-                )
+            // Nothing-style 40-segment radial Glyph LED Ring around the 3D capsule
+            val glyphRingR = outerR - 14.dp.toPx()
+            val segLen = 9.dp.toPx()
+            val segWidth = 3.2.dp.toPx()
 
-                // Brass large-diaphragm condenser capsule element behind the wire mesh
-                val diaphragmR = capsuleW * 0.27f
-                val diaphragmCenter = Offset(cx, cy - capsuleH * 0.05f)
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            Color(0xFFC8A054).copy(alpha = if (isLive) 0.52f else 0.22f),
-                            Color(0xFF5D4621).copy(alpha = if (isLive) 0.35f else 0.14f),
-                            Color.Transparent
-                        ),
-                        center = diaphragmCenter,
-                        radius = diaphragmR * 1.45f
-                    ),
-                    radius = diaphragmR * 1.45f,
-                    center = diaphragmCenter
-                )
-                drawCircle(
-                    color = Color(0xFFD6B067).copy(alpha = if (isLive) 0.65f else 0.25f),
-                    radius = diaphragmR,
-                    center = diaphragmCenter,
-                    style = Stroke(width = 2.dp.toPx())
-                )
-
-                // Voice-reactive inner LED glow core
-                val innerGlowAlpha = if (isLive) (0.20f + ch1Level * 0.65f) else (0.06f * standbyBreath)
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(coreColor.copy(alpha = innerGlowAlpha), Color.Transparent),
-                        center = diaphragmCenter,
-                        radius = capsuleW * 0.55f
-                    ),
-                    radius = capsuleW * 0.55f,
-                    center = diaphragmCenter
-                )
-
-                // Precision diagonal woven metal wire mesh grille
-                val step = 8.5.dp.toPx()
-                val meshColor = Color(0xFF2F3746).copy(alpha = 0.72f)
-                val meshShadow = Color(0xFF07090D).copy(alpha = 0.75f)
-                var d = -capsuleH
-                while (d < capsuleW + capsuleH) {
-                    drawLine(
-                        color = meshShadow,
-                        start = Offset(left + d, top),
-                        end = Offset(left + d - capsuleH, top + capsuleH),
-                        strokeWidth = 2.0.dp.toPx()
-                    )
-                    drawLine(
-                        color = meshColor,
-                        start = Offset(left + d + 1f, top),
-                        end = Offset(left + d - capsuleH + 1f, top + capsuleH),
-                        strokeWidth = 1.0.dp.toPx()
-                    )
-                    drawLine(
-                        color = meshShadow,
-                        start = Offset(left + d, top),
-                        end = Offset(left + d + capsuleH, top + capsuleH),
-                        strokeWidth = 2.0.dp.toPx()
-                    )
-                    drawLine(
-                        color = meshColor,
-                        start = Offset(left + d - 1f, top),
-                        end = Offset(left + d + capsuleH - 1f, top + capsuleH),
-                        strokeWidth = 1.0.dp.toPx()
-                    )
-                    d += step
+            // Left arc: 18 Voice (CH1) Glyph LEDs from bottom-left (145°) up to top-left (255°)
+            val leftSegments = 18
+            for (i in 0 until leftSegments) {
+                val frac = i.toFloat() / (leftSegments - 1)
+                val deg = 132f + frac * 116f
+                val rad = (deg * PI / 180.0).toFloat()
+                val lit = isLive && ch1Level >= (frac * 0.94f + 0.03f)
+                val color = when {
+                    !lit -> LedOffSegment
+                    frac > 0.86f -> BroadcastCrimson
+                    frac > 0.68f -> VuAmber
+                    frac > 0.36f -> SignalEmerald
+                    else -> GlyphWhite
                 }
-
-                // Metallic center structural band (classic studio condenser equator ring)
-                val bandY = top + capsuleH * 0.54f
-                drawRect(
-                    brush = Brush.horizontalGradient(
-                        0.0f to Color(0xFF151922),
-                        0.30f to Color(0xFF3E4859),
-                        0.65f to Color(0xFF252C38),
-                        1.0f to Color(0xFF0D1016)
-                    ),
-                    topLeft = Offset(left, bandY),
-                    size = Size(capsuleW, 9.dp.toPx())
-                )
-
-                // Specular glass/chrome cylindrical rim highlight on left edge
-                drawRect(
-                    brush = Brush.horizontalGradient(
-                        colors = listOf(Color.Transparent, Color.White.copy(alpha = 0.08f), Color.Transparent)
-                    ),
-                    topLeft = Offset(left + capsuleW * 0.14f, top),
-                    size = Size(capsuleW * 0.16f, capsuleH)
+                val start = Offset(cx + cos(rad) * (glyphRingR - segLen * 0.5f), cy + sin(rad) * (glyphRingR - segLen * 0.5f))
+                val end = Offset(cx + cos(rad) * (glyphRingR + segLen * 0.5f), cy + sin(rad) * (glyphRingR + segLen * 0.5f))
+                drawLine(
+                    color = color,
+                    start = start,
+                    end = end,
+                    strokeWidth = if (lit) segWidth else segWidth * 0.78f,
+                    cap = StrokeCap.Round
                 )
             }
 
-            // Outer machined capsule frame bevel
-            drawPath(
-                path = capsulePath,
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        if (isLive) coreColor.copy(alpha = 0.85f) else Color(0xFF475266),
-                        Color(0xFF252D3B)
-                    )
-                ),
-                style = Stroke(width = if (isLive) 2.2.dp.toPx() else 1.5.dp.toPx())
-            )
+            // Right arc: 18 Ambient / ANC Ref (CH2) Glyph LEDs mirrored from bottom-right (48°) up to (-68°)
+            val rightSegments = 18
+            for (i in 0 until rightSegments) {
+                val frac = i.toFloat() / (rightSegments - 1)
+                val deg = 48f - frac * 116f
+                val rad = (deg * PI / 180.0).toFloat()
+                val lit = isLive && ch2Level >= (frac * 0.94f + 0.03f)
+                val color = when {
+                    !lit -> LedOffSegment
+                    frac > 0.86f -> BroadcastCrimson
+                    frac > 0.55f -> OscilloscopeCyan
+                    else -> GlyphWhite.copy(alpha = 0.88f)
+                }
+                val start = Offset(cx + cos(rad) * (glyphRingR - segLen * 0.5f), cy + sin(rad) * (glyphRingR - segLen * 0.5f))
+                val end = Offset(cx + cos(rad) * (glyphRingR + segLen * 0.5f), cy + sin(rad) * (glyphRingR + segLen * 0.5f))
+                drawLine(
+                    color = color,
+                    start = start,
+                    end = end,
+                    strokeWidth = if (lit) segWidth else segWidth * 0.78f,
+                    cap = StrokeCap.Round
+                )
+            }
+
+            // Top 4-segment Nothing Red Tally Arc (-100° to -80°)
+            for (i in 0 until 4) {
+                val deg = -101f + i * 7.3f
+                val rad = (deg * PI / 180.0).toFloat()
+                val tallyColor = when {
+                    isLive -> BroadcastCrimson.copy(alpha = 0.72f + breath * 0.28f)
+                    isStarting -> VuAmber.copy(alpha = 0.55f + breath * 0.45f)
+                    else -> Color(0xFF282E3A)
+                }
+                val start = Offset(cx + cos(rad) * (glyphRingR - 3.dp.toPx()), cy + sin(rad) * (glyphRingR - 3.dp.toPx()))
+                val end = Offset(cx + cos(rad) * (glyphRingR + 5.dp.toPx()), cy + sin(rad) * (glyphRingR + 5.dp.toPx()))
+                drawLine(
+                    color = tallyColor,
+                    start = start,
+                    end = end,
+                    strokeWidth = 3.5.dp.toPx(),
+                    cap = StrokeCap.Round
+                )
+            }
         }
 
-        // Subtle laser-etched tap cue ONLY when standby or clipped
-        if (!isLive || isClipped) {
+        // LAYER 2: 3D Sculpted Anodized Titanium Bezel Ring + Photorealistic Woven Mesh Capsule
+        val innerSize = 212.dp
+        Box(
+            modifier = Modifier
+                .size(innerSize)
+                .shadow(
+                    elevation = if (isPressed) 8.dp else 22.dp,
+                    shape = CircleShape,
+                    ambientColor = Color.Black,
+                    spotColor = Color.Black
+                )
+                .clip(CircleShape)
+                .background(
+                    Brush.linearGradient(
+                        colors = listOf(Color(0xFF3E4554), Color(0xFF13161D), Color(0xFF07080B)),
+                        start = Offset(0f, 0f),
+                        end = Offset(500f, 500f)
+                    )
+                )
+                .padding(7.dp)
+                .clip(CircleShape)
+                .border(
+                    width = if (isLive) 2.dp else 1.2.dp,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            accentColor.copy(alpha = if (isLive) 0.92f else 0.45f),
+                            Color(0xFF1A1F29)
+                        )
+                    ),
+                    shape = CircleShape
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            // Photorealistic woven studio condenser wire mesh & golden brass diaphragm!
+            Image(
+                painter = painterResource(id = R.drawable.img_woven_mic_mesh_1797391603446),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val pulseScale = 1.06f + if (isLive) ch1Level * 0.045f else breath * 0.012f
+                        scaleX = pulseScale
+                        scaleY = pulseScale
+                    }
+            )
+
+            // Dynamic voice-reactive internal diaphragm luminance + 3D curved sapphire dome sheen
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val cx = size.width / 2f
+                val cy = size.height / 2f
+                val r = size.minDimension / 2f
+
+                // Deep recessed rim vignette gives authentic spherical 3D dome curvature
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        0.0f to Color.Transparent,
+                        0.66f to Color(0x33050608),
+                        1.0f to Color(0xDD040507),
+                        center = Offset(cx, cy),
+                        radius = r
+                    ),
+                    radius = r,
+                    center = Offset(cx, cy)
+                )
+
+                // Voice-reactive inner condenser core illumination
+                val glowAlpha = when {
+                    isClipped -> 0.55f
+                    isLive -> (0.14f + ch1Level * 0.48f).coerceIn(0.14f, 0.62f)
+                    isStarting -> 0.18f + breath * 0.14f
+                    else -> 0.0f
+                }
+                if (glowAlpha > 0.01f) {
+                    val coreTint = when {
+                        isClipped -> BroadcastCrimson
+                        isLive && ch1Level > 0.72f -> VuAmber
+                        isLive -> SignalEmerald
+                        else -> VuAmber
+                    }
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(coreTint.copy(alpha = glowAlpha), Color.Transparent),
+                            center = Offset(cx, cy),
+                            radius = r * 0.78f
+                        ),
+                        radius = r * 0.78f,
+                        center = Offset(cx, cy)
+                    )
+                }
+
+                // Dynamic 3D specular curved glass highlight that shifts opposite the 3D tilt!
+                val sheenCenter = Offset(
+                    x = cx * (0.64f - rotY * 0.018f),
+                    y = cy * (0.52f + rotX * 0.018f)
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(Color.White.copy(alpha = 0.15f), Color.Transparent),
+                        center = sheenCenter,
+                        radius = r * 0.55f
+                    ),
+                    radius = r * 0.55f,
+                    center = sheenCenter
+                )
+            }
+
+            // Ultra-minimal center tactile status lens (ZERO clutter!)
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 26.dp)
+                    .padding(bottom = 18.dp)
                     .clip(CircleShape)
-                    .background(Color(0xCC090B0E))
+                    .background(Color(0xCC060709))
                     .border(
-                        1.dp,
-                        if (isClipped) BroadcastCrimson else Color(0xFF333C4D),
-                        CircleShape
+                        width = 1.dp,
+                        color = when {
+                            isClipped -> BroadcastCrimson
+                            isLive -> BroadcastCrimson.copy(alpha = 0.85f)
+                            else -> Color(0xFF3A4150)
+                        },
+                        shape = CircleShape
                     )
                     .padding(horizontal = 12.dp, vertical = 4.dp)
             ) {
-                Text(
-                    text = if (isClipped) "CLIP · TAP" else "TAP MIC",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (isClipped) BroadcastCrimson else InkSecondary
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(
+                                when {
+                                    isClipped -> BroadcastCrimson
+                                    isLive -> BroadcastCrimson
+                                    isStarting -> VuAmber
+                                    else -> InkMuted
+                                }
+                            )
+                    )
+                    Text(
+                        text = when {
+                            isClipped -> "CLIP"
+                            isLive -> "LIVE"
+                            isStarting -> "ARM"
+                            else -> "REC"
+                        },
+                        fontFamily = DotMatrixFontFamily,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isLive || isClipped) GlyphWhite else InkSecondary
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun RotaryModeDial(
+private fun SapphireOledDisplay(
+    primaryLine: String,
+    secondaryLine: String,
+    isLive: Boolean,
+    isStarting: Boolean,
+    onClick: () -> Unit
+) {
+    val wellShape = RoundedCornerShape(14.dp)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .minimumInteractiveComponentSize()
+            .clip(wellShape)
+            .background(MeterWellBlack)
+            .border(
+                width = 1.dp,
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color(0xFF040507),
+                        if (isLive) SignalEmerald.copy(alpha = 0.38f) else EtchedBorder
+                    )
+                ),
+                shape = wellShape
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .testTag("mic_oled_display")
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Text(
+                text = primaryLine.uppercase(),
+                fontFamily = DotMatrixFontFamily,
+                style = MaterialTheme.typography.titleSmall,
+                color = when {
+                    isLive -> SignalEmerald
+                    isStarting -> VuAmber
+                    else -> GlyphWhite
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = secondaryLine,
+                style = MaterialTheme.typography.labelSmall,
+                color = InkSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun MachinedRotaryWheel(
     selectedMode: OutputMode,
     isLive: Boolean,
     onSelectMode: (OutputMode) -> Unit
 ) {
     val modes = OutputMode.entries
     val selectedIdx = modes.indexOf(selectedMode).coerceAtLeast(0)
-    // Detent angles along upper arc: -135°, -45°, +45°, +135° (measured from top 0°)
     val detentAngles = listOf(-120f, -40f, 40f, 120f)
     val dialAngle by animateFloatAsState(
         targetValue = detentAngles[selectedIdx],
@@ -543,22 +677,23 @@ private fun RotaryModeDial(
         ),
         label = "rotary_angle"
     )
+    val activeAccent = if (isLive) SignalEmerald else GlyphWhite
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Machined Rotary Knob (tap to cycle detents)
+        // 3D Machined Knurled Aluminum Dial
         Box(
             modifier = Modifier
                 .size(86.dp)
+                .shadow(14.dp, CircleShape, ambientColor = Color.Black, spotColor = Color.Black)
                 .clip(CircleShape)
                 .clickable {
-                    val next = modes[(selectedIdx + 1) % modes.size]
-                    onSelectMode(next)
+                    onSelectMode(modes[(selectedIdx + 1) % modes.size])
                 }
                 .semantics {
-                    contentDescription = "Mode dial: ${selectedMode.shortLabel}. Tap to switch output mode."
+                    contentDescription = "Mode dial: ${selectedMode.shortLabel}. Tap to cycle."
                 }
                 .testTag("rotary_mode_dial"),
             contentAlignment = Alignment.Center
@@ -567,130 +702,101 @@ private fun RotaryModeDial(
                 val r = size.minDimension / 2f
                 val center = Offset(r, r)
 
-                // Recessed dial well
-                drawCircle(color = Color(0xFF07090C), radius = r, center = center)
+                // Deep recessed anodized dial well
+                drawCircle(color = ObsidianChassis, radius = r, center = center)
 
-                // 4 detent LED pips around perimeter
+                // 4 illuminated detent micro-dots
                 detentAngles.forEachIndexed { idx, deg ->
                     val rad = ((deg - 90f) * PI / 180.0).toFloat()
-                    val pipOffset = Offset(
-                        center.x + cos(rad) * (r - 5.dp.toPx()),
-                        center.y + sin(rad) * (r - 5.dp.toPx())
+                    val pip = Offset(
+                        center.x + cos(rad) * (r - 4.5.dp.toPx()),
+                        center.y + sin(rad) * (r - 4.5.dp.toPx())
                     )
                     val active = idx == selectedIdx
                     drawCircle(
-                        color = if (active) (if (isLive) SignalEmerald else OscilloscopeCyan) else Color(0xFF2A3240),
-                        radius = if (active) 3.dp.toPx() else 2.dp.toPx(),
-                        center = pipOffset
+                        color = if (active) activeAccent else Color(0xFF282E3A),
+                        radius = if (active) 3.dp.toPx() else 1.8.dp.toPx(),
+                        center = pip
                     )
                 }
 
-                // Knurled anodized aluminum knob body
-                val knobR = r - 11.dp.toPx()
+                // Knurled titanium outer rim (36 micro-machined grooves)
+                val knobR = r - 10.dp.toPx()
+                for (t in 0 until 36) {
+                    val a = (t * 10f * PI / 180.0).toFloat()
+                    drawLine(
+                        color = if (t % 2 == 0) Color(0xFF3E4554) else Color(0xFF141820),
+                        start = Offset(center.x + cos(a) * (knobR - 2.dp.toPx()), center.y + sin(a) * (knobR - 2.dp.toPx())),
+                        end = Offset(center.x + cos(a) * (knobR + 1.5.dp.toPx()), center.y + sin(a) * (knobR + 1.5.dp.toPx())),
+                        strokeWidth = 1.4.dp.toPx()
+                    )
+                }
+
+                // Conical brushed-aluminum top face (Apple Pro Display / Teenage Engineering sheen!)
                 drawCircle(
-                    brush = Brush.linearGradient(
-                        colors = listOf(Color(0xFF3A4354), Color(0xFF151922)),
-                        start = Offset(center.x - knobR, center.y - knobR),
-                        end = Offset(center.x + knobR, center.y + knobR)
+                    brush = Brush.sweepGradient(
+                        0.00f to Color(0xFF2B313D),
+                        0.22f to Color(0xFF12151C),
+                        0.48f to Color(0xFF383F4E),
+                        0.74f to Color(0xFF101319),
+                        1.00f to Color(0xFF2B313D),
+                        center = center
                     ),
-                    radius = knobR,
+                    radius = knobR - 1.5.dp.toPx(),
                     center = center
                 )
+
+                // Crisp top-edge chamfer highlight
                 drawCircle(
-                    color = Color(0xFF4B566B),
-                    radius = knobR,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(Color.White.copy(alpha = 0.25f), Color.Transparent)
+                    ),
+                    radius = knobR - 1.5.dp.toPx(),
                     center = center,
                     style = Stroke(width = 1.dp.toPx())
                 )
 
-                // Illuminated machined pointer notch
+                // Recessed glowing index needle
                 val rad = ((dialAngle - 90f) * PI / 180.0).toFloat()
-                val start = Offset(
-                    center.x + cos(rad) * (knobR * 0.25f),
-                    center.y + sin(rad) * (knobR * 0.25f)
-                )
-                val end = Offset(
-                    center.x + cos(rad) * (knobR - 4.dp.toPx()),
-                    center.y + sin(rad) * (knobR - 4.dp.toPx())
-                )
                 drawLine(
-                    color = if (isLive) SignalEmerald else OscilloscopeCyan,
-                    start = start,
-                    end = end,
-                    strokeWidth = 3.dp.toPx(),
+                    color = activeAccent,
+                    start = Offset(center.x + cos(rad) * (knobR * 0.28f), center.y + sin(rad) * (knobR * 0.28f)),
+                    end = Offset(center.x + cos(rad) * (knobR - 5.dp.toPx()), center.y + sin(rad) * (knobR - 5.dp.toPx())),
+                    strokeWidth = 3.2.dp.toPx(),
                     cap = StrokeCap.Round
                 )
             }
         }
 
-        // Crisp 1-word engraved detent labels directly selectable
+        // Ultra-minimal engraved 1-word detent pills
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            val shortCodes = listOf("VBAN", "RMIC", "WEB", "AUX")
+            val shortCodes = listOf("VBAN", "PC", "WEB", "AUX")
             modes.forEachIndexed { idx, mode ->
                 val active = mode == selectedMode
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(CircleShape)
+                        .background(if (active) Color(0xFF1D222C) else Color.Transparent)
+                        .border(
+                            width = 1.dp,
+                            color = if (active) activeAccent.copy(alpha = 0.45f) else Color.Transparent,
+                            shape = CircleShape
+                        )
                         .clickable { onSelectMode(mode) }
-                        .padding(horizontal = 6.dp, vertical = 6.dp)
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
                         .testTag("mode_tile_${mode.name}"),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = shortCodes[idx],
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (active) {
-                            if (isLive) SignalEmerald else OscilloscopeCyan
-                        } else {
-                            InkMuted
-                        }
+                        color = if (active) activeAccent else InkMuted
                     )
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun ShockMountFoot(isLive: Boolean) {
-    Canvas(
-        modifier = Modifier
-            .width(196.dp)
-            .height(32.dp)
-    ) {
-        val w = size.width
-        val h = size.height
-        val strokeColor = Color(0xFF28303E)
-        // Left & right shock-mount suspension struts
-        drawLine(
-            color = strokeColor,
-            start = Offset(w * 0.16f, 0f),
-            end = Offset(w * 0.34f, h * 0.85f),
-            strokeWidth = 3.dp.toPx(),
-            cap = StrokeCap.Round
-        )
-        drawLine(
-            color = strokeColor,
-            start = Offset(w * 0.84f, 0f),
-            end = Offset(w * 0.66f, h * 0.85f),
-            strokeWidth = 3.dp.toPx(),
-            cap = StrokeCap.Round
-        )
-        // Center XLR stem
-        drawRoundRect(
-            color = Color(0xFF171C24),
-            topLeft = Offset(w * 0.42f, 0f),
-            size = Size(w * 0.16f, h * 0.72f),
-            cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
-        )
-        // Subtle glowing base tally pin
-        drawCircle(
-            color = if (isLive) BroadcastCrimson else Color(0xFF2D3544),
-            radius = 3.dp.toPx(),
-            center = Offset(w * 0.5f, h * 0.44f)
-        )
     }
 }

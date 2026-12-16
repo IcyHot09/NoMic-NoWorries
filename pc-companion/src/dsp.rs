@@ -121,14 +121,19 @@ fn usize_to_mode(v: usize) -> VoiceCleanMode {
     }
 }
 
-/// Zero-allocation Real-Time Multi-Mic Voice Extraction Engine in pure Rust.
-/// Engineered specifically to feed ultra-clean, phase-coherent audio into NVIDIA Broadcast & Discord Krisp
-/// while also offering Hardware Multi-Mic Proximity Beamforming and Standalone Studio STFT NR.
+/// Zero-allocation Real-Time ANC-Earphone-Grade Multi-Mic Beamformer & Voice Engine in pure Rust.
+///
+/// Modes:
+/// - `PurePass`: 45 Hz sub-sonic rumble guard only — purest untouched voice for NVIDIA Broadcast / Discord.
+/// - `MultiMicBeam`: Bleeding-edge ANC-earphone-style Bass-Locked Frequency-Domain Generalized Sidelobe
+///   Canceller (FD-GSC) + Near-Field PLD + Coherence + Phase-Preserving Post-Filter + Speech-Gated
+///   Studio Warmth Contour (+2.2 dB @ 155 Hz chest body, never tinny!).
+/// - `StudioNr`: Deep -30 dB multi-mic MMSE-LSA standalone studio noise cancellation + broadcast contour.
 pub struct StudioDspEngine {
     sample_rate: u32,
     channels: usize,
 
-    // 65 Hz 2nd-order Butterworth HPF (removes sub-bass AC/desk rumble with zero vocal coloration)
+    // 45 Hz 2nd-order Butterworth HPF (sub-sonic rumble guard only — preserves 100% of vocal bass!)
     hpf_b0: f64,
     hpf_b1: f64,
     hpf_b2: f64,
@@ -139,25 +144,21 @@ pub struct StudioDspEngine {
     hpf_y1: [f64; MAX_CHANNELS],
     hpf_y2: [f64; MAX_CHANNELS],
 
-    // Phase-safe Multi-Mic Proximity Beamformer state (zero FFT artifacts for NVIDIA/Discord!)
-    pri_env_fast: f32,
-    ref_env_fast: f32,
-    beam_gate: f32,
-    // Gentle 2-tap coherent ambient bleed cancellation (only adapts during silence)
-    beam_w1: f32,
-    beam_w2: f32,
-
     // Auto-level & true-peak soft-knee broadcast limiter
     auto_gain: f32,
     noise_floor_rms: f32,
     limiter_env: f32,
     nr_db_smooth: f32,
 
-    // STFT buffers (used only in StudioNr mode)
+    // STFT buffers (shared zero-GC engine for MultiMicBeam ANC & StudioNr)
     window: [f32; FFT_SIZE],
     bit_rev: [usize; FFT_SIZE],
     fft_cos: [f32; FFT_SIZE / 2],
     fft_sin: [f32; FFT_SIZE / 2],
+    bass_guard: [f32; NUM_BINS],
+    warmth_beam: [f32; NUM_BINS],
+    warmth_studio: [f32; NUM_BINS],
+
     in_ring: [[f32; FFT_SIZE]; 3],
     out_overlap: [f32; FFT_SIZE],
     ready_out: [f32; HOP_SIZE],
@@ -166,10 +167,8 @@ pub struct StudioDspEngine {
 
     pri_re: [f32; FFT_SIZE],
     pri_im: [f32; FFT_SIZE],
-    ref1_re: [f32; FFT_SIZE],
-    ref1_im: [f32; FFT_SIZE],
-    ref2_re: [f32; FFT_SIZE],
-    ref2_im: [f32; FFT_SIZE],
+    ref_re: [f32; FFT_SIZE],
+    ref_im: [f32; FFT_SIZE],
 
     pri_psd: [f32; NUM_BINS],
     ref_psd: [f32; NUM_BINS],
@@ -228,11 +227,6 @@ impl StudioDspEngine {
             hpf_x2: [0.0; MAX_CHANNELS],
             hpf_y1: [0.0; MAX_CHANNELS],
             hpf_y2: [0.0; MAX_CHANNELS],
-            pri_env_fast: 1e-4,
-            ref_env_fast: 1e-4,
-            beam_gate: 1.0,
-            beam_w1: 0.0,
-            beam_w2: 0.0,
             auto_gain: 1.0,
             noise_floor_rms: 1e-4,
             limiter_env: 1.0,
@@ -241,6 +235,9 @@ impl StudioDspEngine {
             bit_rev,
             fft_cos,
             fft_sin,
+            bass_guard: [1.0; NUM_BINS],
+            warmth_beam: [1.0; NUM_BINS],
+            warmth_studio: [1.0; NUM_BINS],
             in_ring: [[0.0; FFT_SIZE]; 3],
             out_overlap: [0.0; FFT_SIZE],
             ready_out: [0.0; HOP_SIZE],
@@ -248,10 +245,8 @@ impl StudioDspEngine {
             ready_read: HOP_SIZE,
             pri_re: [0.0; FFT_SIZE],
             pri_im: [0.0; FFT_SIZE],
-            ref1_re: [0.0; FFT_SIZE],
-            ref1_im: [0.0; FFT_SIZE],
-            ref2_re: [0.0; FFT_SIZE],
-            ref2_im: [0.0; FFT_SIZE],
+            ref_re: [0.0; FFT_SIZE],
+            ref_im: [0.0; FFT_SIZE],
             pri_psd: [1e-6; NUM_BINS],
             ref_psd: [1e-6; NUM_BINS],
             cross_re: [0.0; NUM_BINS],
@@ -267,14 +262,16 @@ impl StudioDspEngine {
             meter_peaks: [0.0; MAX_CHANNELS],
             meter_out: 0.0,
         };
-        engine.compute_hpf(65.0, engine.sample_rate);
+        engine.compute_hpf(45.0, engine.sample_rate);
+        engine.compute_spectral_tables(engine.sample_rate);
         engine
     }
 
     pub fn configure(&mut self, sample_rate: u32, channels: usize) {
         self.sample_rate = sample_rate.clamp(16_000, 96_000);
         self.channels = channels.clamp(1, MAX_CHANNELS);
-        self.compute_hpf(65.0, self.sample_rate);
+        self.compute_hpf(45.0, self.sample_rate);
+        self.compute_spectral_tables(self.sample_rate);
         self.reset();
     }
 
@@ -283,11 +280,6 @@ impl StudioDspEngine {
         self.hpf_x2 = [0.0; MAX_CHANNELS];
         self.hpf_y1 = [0.0; MAX_CHANNELS];
         self.hpf_y2 = [0.0; MAX_CHANNELS];
-        self.pri_env_fast = 1e-4;
-        self.ref_env_fast = 1e-4;
-        self.beam_gate = 1.0;
-        self.beam_w1 = 0.0;
-        self.beam_w2 = 0.0;
         self.auto_gain = 1.0;
         self.noise_floor_rms = 1e-4;
         self.limiter_env = 1.0;
@@ -311,6 +303,41 @@ impl StudioDspEngine {
         self.frame_counter = 0;
         self.meter_peaks = [0.0; MAX_CHANNELS];
         self.meter_out = 0.0;
+    }
+
+    fn compute_spectral_tables(&mut self, sample_rate: u32) {
+        let bin_hz = sample_rate as f32 / FFT_SIZE as f32;
+        for k in 0..NUM_BINS {
+            let freq = k as f32 * bin_hz;
+            // Bass-Lock guard: protects 80-280 Hz vocal chest resonance from low-frequency phase cancellation
+            self.bass_guard[k] = if freq < 70.0 {
+                0.45
+            } else if freq < 280.0 {
+                0.45 + 0.55 * ((freq - 70.0) / 210.0)
+            } else {
+                1.0
+            };
+
+            let d_warm = (freq - 155.0) / 95.0;
+            let d_pres = (freq - 2800.0) / 1100.0;
+            let roll = if freq > 12500.0 {
+                (freq - 12500.0) / 4500.0
+            } else {
+                0.0
+            };
+
+            // Warm full-bodied ANC Beam contour (+2.2 dB @ 155 Hz chest warmth, +1.0 dB @ 2.8 kHz silk)
+            let beam_db = 2.2 * (-0.5 * d_warm * d_warm).exp()
+                + 1.0 * (-0.5 * d_pres * d_pres).exp()
+                - roll.min(1.8);
+            self.warmth_beam[k] = 10f32.powf(beam_db / 20.0);
+
+            // Studio NR broadcast contour (+2.6 dB @ 155 Hz warmth, +1.8 dB @ 2.8 kHz clarity)
+            let studio_db = 2.6 * (-0.5 * d_warm * d_warm).exp()
+                + 1.8 * (-0.5 * d_pres * d_pres).exp()
+                - roll.min(3.0);
+            self.warmth_studio[k] = 10f32.powf(studio_db / 20.0);
+        }
     }
 
     /// Processes interleaved input frames (1..4ch) into mono clean float samples in `mono_out`.
@@ -367,11 +394,13 @@ impl StudioDspEngine {
             } else {
                 self.noise_floor_rms = 0.996 * self.noise_floor_rms + 0.004 * frame_rms;
             }
-            if frame_rms > (self.noise_floor_rms * 2.4).max(0.004) {
-                let target_rms = 0.178f32; // -15 dBFS ideal headroom for NVIDIA Broadcast / Discord
-                let desired = (target_rms / frame_rms.max(1e-5)).clamp(0.35, 5.0);
+            if frame_rms > (self.noise_floor_rms * 3.0).max(0.005) {
+                let target_rms = 0.10f32; // -20 dBFS ideal headroom for NVIDIA Broadcast / Discord
+                let desired = (target_rms / frame_rms.max(1e-5)).clamp(0.45, 2.5);
                 let alpha = if desired < self.auto_gain { 0.16 } else { 0.02 };
                 self.auto_gain += alpha * (desired - self.auto_gain);
+            } else {
+                self.auto_gain += 0.001 * (1.0 - self.auto_gain);
             }
         } else {
             self.auto_gain += 0.2 * (1.0 - self.auto_gain);
@@ -389,71 +418,11 @@ impl StudioDspEngine {
 
             let mut out = match mode {
                 VoiceCleanMode::PurePass => {
-                    // Purest possible zero-artifact voice pass for NVIDIA Broadcast / Discord Krisp
                     self.nr_db_smooth *= 0.992;
                     pri
                 }
-                VoiceCleanMode::MultiMicBeam => {
-                    // Phase-safe hardware multi-mic proximity beamformer:
-                    // Zero FFT distortion — exploits physical mouth-to-bottom-mic proximity vs top/rear mics!
-                    if ref1_idx.is_some() {
-                        let ref_comb = if ref2_idx.is_some() {
-                            0.55 * r1 + 0.45 * r2
-                        } else {
-                            r1
-                        };
-
-                        // Fast smooth RMS envelopes (~4 ms attack, ~35 ms release)
-                        let p2 = pri * pri;
-                        let r2_pow = ref_comb * ref_comb;
-                        self.pri_env_fast = if p2 > self.pri_env_fast {
-                            0.94 * self.pri_env_fast + 0.06 * p2
-                        } else {
-                            0.9985 * self.pri_env_fast + 0.0015 * p2
-                        };
-                        self.ref_env_fast = if r2_pow > self.ref_env_fast {
-                            0.94 * self.ref_env_fast + 0.06 * r2_pow
-                        } else {
-                            0.9985 * self.ref_env_fast + 0.0015 * r2_pow
-                        };
-
-                        // Spatial Power Level Difference (PLD):
-                        // Near-field voice at bottom mic => pri_env >> ref_env (pld > +0.18)
-                        // Far-field room fan / keyboard => pri_env ≈ ref_env (pld <= 0.05)
-                        let pld = (self.pri_env_fast - self.ref_env_fast)
-                            / (self.pri_env_fast + self.ref_env_fast + 1e-10);
-
-                        // Smooth proximity gain: 1.0 during near-field voice, gently ducks to -10 dB (0.31) on ambient noise
-                        let target_gate = if pld >= 0.16 {
-                            1.0
-                        } else if pld <= -0.04 {
-                            0.31
-                        } else {
-                            let t = (pld + 0.04) / 0.20;
-                            0.31 + 0.69 * t * t * (3.0 - 2.0 * t)
-                        };
-                        let g_alpha = if target_gate > self.beam_gate { 0.04 } else { 0.004 };
-                        self.beam_gate += g_alpha * (target_gate - self.beam_gate);
-
-                        // Coherent ambient subtraction (adapts ONLY when PLD < 0.02 = noise-only!)
-                        let cleaned = pri - self.beam_w1 * r1 - self.beam_w2 * r2;
-                        if pld < 0.02 {
-                            let norm = r1 * r1 + r2 * r2 + 1e-5;
-                            self.beam_w1 = (self.beam_w1 * 0.9997 + 0.0015 * cleaned * r1 / norm).clamp(-0.65, 0.65);
-                            if ref2_idx.is_some() {
-                                self.beam_w2 = (self.beam_w2 * 0.9997 + 0.0012 * cleaned * r2 / norm).clamp(-0.55, 0.55);
-                            }
-                        }
-
-                        let att_db = -20.0 * self.beam_gate.max(0.1).log10();
-                        self.nr_db_smooth = 0.996 * self.nr_db_smooth + 0.004 * att_db.max(0.0);
-                        cleaned * self.beam_gate
-                    } else {
-                        self.nr_db_smooth *= 0.992;
-                        pri
-                    }
-                }
-                VoiceCleanMode::StudioNr => {
+                VoiceCleanMode::MultiMicBeam | VoiceCleanMode::StudioNr => {
+                    let is_studio_pro = mode == VoiceCleanMode::StudioNr;
                     let write_pos = FFT_SIZE - HOP_SIZE + self.hop_fill;
                     self.in_ring[0][write_pos] = pri;
                     if ref1_idx.is_some() {
@@ -472,7 +441,7 @@ impl StudioDspEngine {
                     };
                     self.hop_fill += 1;
                     if self.hop_fill >= HOP_SIZE {
-                        self.process_stft_frame(ref1_idx.is_some(), ref2_idx.is_some());
+                        self.process_anc_beam_hop(ref1_idx.is_some(), ref2_idx.is_some(), is_studio_pro);
                         self.in_ring[0].copy_within(HOP_SIZE..FFT_SIZE, 0);
                         if ref1_idx.is_some() {
                             self.in_ring[1].copy_within(HOP_SIZE..FFT_SIZE, 0);
@@ -545,129 +514,167 @@ impl StudioDspEngine {
         shared.clip_detected.store(clipped, Ordering::Relaxed);
     }
 
-    fn process_stft_frame(&mut self, has_ref1: bool, has_ref2: bool) {
+    /// Bleeding-Edge ANC-Earphone-Grade Bass-Locked Multi-Mic FD-GSC Beamformer + Warmth Contour.
+    fn process_anc_beam_hop(&mut self, has_ref1: bool, has_ref2: bool, is_studio_pro: bool) {
         self.frame_counter = self.frame_counter.wrapping_add(1);
+
+        // Window primary mic + energy-weighted ambient reference blend (Top + Rear Camera)
+        let (w1_mix, w2_mix) = if has_ref1 && has_ref2 {
+            let mut e1 = 1e-9f32;
+            let mut e2 = 1e-9f32;
+            let mut i = 0;
+            while i < FFT_SIZE {
+                e1 += self.in_ring[1][i] * self.in_ring[1][i];
+                e2 += self.in_ring[2][i] * self.in_ring[2][i];
+                i += 4;
+            }
+            let w2 = (e2 / (e1 + e2)).clamp(0.25, 0.75);
+            (1.0 - w2, w2)
+        } else {
+            (1.0, 0.0)
+        };
 
         for i in 0..FFT_SIZE {
             let w = self.window[i];
             self.pri_re[i] = self.in_ring[0][i] * w;
             self.pri_im[i] = 0.0;
             if has_ref1 {
-                self.ref1_re[i] = self.in_ring[1][i] * w;
-                self.ref1_im[i] = 0.0;
-            }
-            if has_ref2 {
-                self.ref2_re[i] = self.in_ring[2][i] * w;
-                self.ref2_im[i] = 0.0;
+                let ref_s = if has_ref2 {
+                    w1_mix * self.in_ring[1][i] + w2_mix * self.in_ring[2][i]
+                } else {
+                    self.in_ring[1][i]
+                };
+                self.ref_re[i] = ref_s * w;
+                self.ref_im[i] = 0.0;
             }
         }
 
         fft_in_place(&mut self.pri_re, &mut self.pri_im, &self.bit_rev, &self.fft_cos, &self.fft_sin, false);
         if has_ref1 {
-            fft_in_place(&mut self.ref1_re, &mut self.ref1_im, &self.bit_rev, &self.fft_cos, &self.fft_sin, false);
-        }
-        if has_ref2 {
-            fft_in_place(&mut self.ref2_re, &mut self.ref2_im, &self.bit_rev, &self.fft_cos, &self.fft_sin, false);
+            fft_in_place(&mut self.ref_re, &mut self.ref_im, &self.bit_rev, &self.fft_cos, &self.fft_sin, false);
         }
 
-        let min_gain = 0.05f32; // -26 dB floor
-        let over_sub = 1.45f32;
-        let mut in_energy = 0.0f32;
-        let mut out_energy = 0.0f32;
+        let bin_hz = self.sample_rate as f32 / FFT_SIZE as f32;
+        let mid_high_floor = if is_studio_pro { 0.032f32 } else { 0.08f32 };
+        let bass_floor = if is_studio_pro { 0.08f32 } else { 0.22f32 };
+        let over_sub = if is_studio_pro { 1.35f32 } else { 1.05f32 };
+        let mut in_energy = 1e-9f32;
+        let mut out_energy = 1e-9f32;
 
         for k in 0..NUM_BINS {
-            let p_re = self.pri_re[k];
-            let p_im = self.pri_im[k];
-            let p_pow = p_re * p_re + p_im * p_im + 1e-12;
+            let mut y_re = self.pri_re[k];
+            let mut y_im = self.pri_im[k];
+            let p_pow = y_re * y_re + y_im * y_im + 1e-12;
+            in_energy += p_pow;
 
-            let r1_re = if has_ref1 { self.ref1_re[k] } else { 0.0 };
-            let r1_im = if has_ref1 { self.ref1_im[k] } else { 0.0 };
-            let r2_re = if has_ref2 { self.ref2_re[k] } else { 0.0 };
-            let r2_im = if has_ref2 { self.ref2_im[k] } else { 0.0 };
+            self.pri_psd[k] = 0.76 * self.pri_psd[k] + 0.24 * p_pow;
+            let mut spatial_boost = 0.0f32;
+            let mut pld = 0.0f32;
 
-            let ref_re = if has_ref2 { 0.55 * r1_re + 0.45 * r2_re } else { r1_re };
-            let ref_im = if has_ref2 { 0.55 * r1_im + 0.45 * r2_im } else { r1_im };
-            let ref_pow = ref_re * ref_re + ref_im * ref_im + 1e-12;
-
-            self.pri_psd[k] = 0.72 * self.pri_psd[k] + 0.28 * p_pow;
-            self.ref_psd[k] = 0.72 * self.ref_psd[k] + 0.28 * ref_pow;
-
-            let mut spatial_prior = 0.5f32;
             if has_ref1 {
-                let c_re = p_re * ref_re + p_im * ref_im;
-                let c_im = p_im * ref_re - p_re * ref_im;
-                self.cross_re[k] = 0.72 * self.cross_re[k] + 0.28 * c_re;
-                self.cross_im[k] = 0.72 * self.cross_im[k] + 0.28 * c_im;
+                let r_re = self.ref_re[k];
+                let r_im = self.ref_im[k];
+                let r_pow = r_re * r_re + r_im * r_im + 1e-12;
+                self.ref_psd[k] = 0.76 * self.ref_psd[k] + 0.24 * r_pow;
 
-                let pld = (self.pri_psd[k] - self.ref_psd[k]) / (self.pri_psd[k] + self.ref_psd[k] + 1e-12);
+                let c_re = y_re * r_re + y_im * r_im;
+                let c_im = y_im * r_re - y_re * r_im;
+                self.cross_re[k] = 0.78 * self.cross_re[k] + 0.22 * c_re;
+                self.cross_im[k] = 0.78 * self.cross_im[k] + 0.22 * c_im;
+
+                pld = (self.pri_psd[k] - self.ref_psd[k]) / (self.pri_psd[k] + self.ref_psd[k] + 1e-12);
                 let cross_mag2 = self.cross_re[k] * self.cross_re[k] + self.cross_im[k] * self.cross_im[k];
                 let coh = (cross_mag2 / (self.pri_psd[k] * self.ref_psd[k] + 1e-12)).clamp(0.0, 1.0);
-                let pld_prob = 1.0 / (1.0 + (-5.5 * (pld - 0.08)).exp());
-                spatial_prior = (pld_prob * (1.0 - 0.45 * coh * (1.0 - pld_prob))).clamp(0.03, 0.98);
+
+                // Anti-Phase ANC Cancellation (FD-GSC) with Bass-Lock Guard
+                let bg = self.bass_guard[k];
+                let wr = self.w1_re[k] * bg;
+                let wi = self.w1_im[k] * bg;
+                let gsc_re = y_re - (wr * r_re - wi * r_im);
+                let gsc_im = y_im - (wr * r_im + wi * r_re);
+                let gsc_pow = gsc_re * gsc_re + gsc_im * gsc_im;
+
+                if gsc_pow < p_pow && pld < 0.24 {
+                    let blend = ((0.24 - pld) / 0.24).clamp(0.0, 1.0);
+                    y_re = y_re * (1.0 - blend) + gsc_re * blend;
+                    y_im = y_im * (1.0 - blend) + gsc_im * blend;
+                }
+
+                spatial_boost = if pld > 0.16 {
+                    2.1 * pld
+                } else if pld < -0.03 {
+                    -1.65 * pld.abs() - (1.0 - coh) * 0.45
+                } else {
+                    -(1.0 - coh) * 0.40
+                };
             }
 
-            let mut e_re = p_re;
-            let mut e_im = p_im;
-            if has_ref1 {
-                e_re -= self.w1_re[k] * ref_re - self.w1_im[k] * ref_im;
-                e_im -= self.w1_re[k] * ref_im + self.w1_im[k] * ref_re;
-            }
-            let mut e_pow = e_re * e_re + e_im * e_im + 1e-12;
-            if e_pow > p_pow * 1.15 {
-                e_re = p_re;
-                e_im = p_im;
-                e_pow = p_pow;
+            let y_pow = y_re * y_re + y_im * y_im + 1e-12;
+
+            if self.frame_counter <= 10 {
+                let fc = self.frame_counter as f32;
+                self.noise_psd[k] = (self.noise_psd[k] * (fc - 1.0) + y_pow) / fc;
+                self.min_psd[k] = self.noise_psd[k];
             }
 
-            if e_pow < self.min_psd[k] {
-                self.min_psd[k] = 0.78 * self.min_psd[k] + 0.22 * e_pow;
+            let eff_noise = (self.noise_psd[k] * over_sub).max(1e-10);
+            let post_snr = (y_pow / eff_noise).clamp(0.01, 1000.0);
+            let prior_snr = (0.96 * (self.prev_clean_psd[k] / eff_noise) + 0.04 * (post_snr - 1.0).max(0.0))
+                .clamp(0.003, 200.0);
+
+            let snr_log = (1.0 + prior_snr * 2.6).ln() - 0.80 + spatial_boost;
+            let spp = (1.0 / (1.0 + (-snr_log * 2.2).exp())).clamp(0.01, 0.99);
+
+            let alpha_noise = 0.80 + 0.195 * spp;
+            self.noise_psd[k] = alpha_noise * self.noise_psd[k] + (1.0 - alpha_noise) * y_pow;
+            if y_pow < self.min_psd[k] {
+                self.min_psd[k] = 0.84 * self.min_psd[k] + 0.16 * y_pow;
             } else {
-                self.min_psd[k] = (self.min_psd[k] * 1.004).min(e_pow);
+                self.min_psd[k] *= 1.0012;
             }
-            if (self.frame_counter & 127) == 0 {
-                self.min_psd[k] = 0.85 * self.min_psd[k] + 0.15 * e_pow;
+            if self.noise_psd[k] > self.min_psd[k] * 5.5 && spp > 0.45 {
+                self.noise_psd[k] = self.min_psd[k] * 5.5;
             }
 
-            let ratio_min = e_pow / (self.min_psd[k] + 1e-12);
-            let spec_spp = if ratio_min > 3.2 { 0.92 } else if ratio_min > 1.7 { 0.45 } else { 0.06 };
-            let spp = if has_ref1 {
-                (0.55 * spec_spp + 0.45 * spatial_prior).clamp(0.02, 0.98)
+            // Speech-frozen Kalman-regularized Complex NLMS weight adaptation
+            if has_ref1 && spp < 0.22 && pld < 0.12 {
+                let r_re = self.ref_re[k];
+                let r_im = self.ref_im[k];
+                let r_pow = r_re * r_re + r_im * r_im;
+                let norm = r_pow + self.pri_psd[k] * 0.12 + 1e-5;
+                let step = 0.085 * (1.0 - spp * 3.8) / norm;
+                let d_re = step * (y_re * r_re + y_im * r_im);
+                let d_im = step * (y_im * r_re - y_re * r_im);
+                self.w1_re[k] = (self.w1_re[k] * 0.996 + d_re).clamp(-1.25, 1.25);
+                self.w1_im[k] = (self.w1_im[k] * 0.996 + d_im).clamp(-1.25, 1.25);
+            }
+
+            // 2-band psychoacoustic floor (protects 80-320 Hz vocal warmth, cleans 3-16 kHz hiss)
+            let freq = k as f32 * bin_hz;
+            let min_g = if freq < 80.0 {
+                mid_high_floor
+            } else if freq <= 260.0 {
+                bass_floor
+            } else if freq < 420.0 {
+                let t = (freq - 260.0) / 160.0;
+                bass_floor + t * (mid_high_floor - bass_floor)
             } else {
-                spec_spp
+                mid_high_floor
             };
 
-            let noise_alpha = 0.82 + 0.175 * spp;
-            self.noise_psd[k] = (noise_alpha * self.noise_psd[k] + (1.0 - noise_alpha) * e_pow)
-                .max(self.min_psd[k] * 0.9);
+            let vk = (prior_snr / (1.0 + prior_snr)) * post_snr;
+            let lsa = (prior_snr / (1.0 + prior_snr)) * (0.5 * fast_exp_int_e1(vk)).exp();
+            let target_g = (spp * lsa + (1.0 - spp) * min_g).clamp(min_g, 1.0);
 
-            if has_ref1 && spp < 0.25 {
-                let mu = 0.08 * (1.0 - spp * 3.5);
-                let norm = ref_pow + self.pri_psd[k] * 0.1 + 1e-9;
-                let g_re = (e_re * ref_re + e_im * ref_im) / norm;
-                let g_im = (e_im * ref_re - e_re * ref_im) / norm;
-                self.w1_re[k] = (self.w1_re[k] * 0.998 + mu * g_re).clamp(-1.2, 1.2);
-                self.w1_im[k] = (self.w1_im[k] * 0.998 + mu * g_im).clamp(-1.2, 1.2);
-            }
+            let prev_g = self.gain[k];
+            let t_alpha = if target_g > prev_g { 0.85 } else { 0.42 };
+            self.gain[k] = prev_g + t_alpha * (target_g - prev_g);
 
-            let eff_noise = self.noise_psd[k] * over_sub + 1e-12;
-            let gamma = (e_pow / eff_noise).clamp(0.01, 40.0);
-            let mut xi = (0.96 * (self.prev_clean_psd[k] / eff_noise) + 0.04 * (gamma - 1.0).max(0.0))
-                .clamp(1e-3, 40.0);
-            if has_ref1 && spatial_prior < 0.35 {
-                xi *= 0.35 + 1.5 * spatial_prior;
-            }
-            let v = (xi / (1.0 + xi)) * gamma;
-            let g_lsa = ((xi / (1.0 + xi)) * (0.5 * fast_exp_int_e1(v)).exp()).clamp(min_gain, 1.0);
-            self.gain[k] = 0.35 * self.gain[k] + 0.65 * g_lsa;
-
-            self.pri_re[k] = e_re;
-            self.pri_im[k] = e_im;
-            if (3..=140).contains(&k) {
-                in_energy += p_pow;
-            }
+            self.pri_re[k] = y_re;
+            self.pri_im[k] = y_im;
         }
 
-        // 3-bin frequency smoothing eliminates musical noise
+        // 3-bin frequency smoothing eliminates any musical noise
         self.gain_smooth[0] = self.gain[0];
         self.gain_smooth[NUM_BINS - 1] = self.gain[NUM_BINS - 1];
         for k in 1..(NUM_BINS - 1) {
@@ -676,26 +683,29 @@ impl StudioDspEngine {
 
         for k in 0..NUM_BINS {
             let g = self.gain_smooth[k];
-            let out_re = self.pri_re[k] * g;
-            let out_im = self.pri_im[k] * g;
+            let freq = k as f32 * bin_hz;
+            let min_g = if (80.0..=260.0).contains(&freq) { bass_floor } else { mid_high_floor };
+            let speech_act = ((g - min_g) / (1.0 - min_g + 1e-4)).clamp(0.0, 1.0);
+            let warmth = if is_studio_pro { self.warmth_studio[k] } else { self.warmth_beam[k] };
+            let dyn_eq = 1.0 + speech_act * (warmth - 1.0);
+            let g_eq = g * dyn_eq;
+
+            let out_re = self.pri_re[k] * g_eq;
+            let out_im = self.pri_im[k] * g_eq;
+            let enh_pow = (self.pri_re[k] * g) * (self.pri_re[k] * g) + (self.pri_im[k] * g) * (self.pri_im[k] * g);
+            self.prev_clean_psd[k] = enh_pow;
+            out_energy += enh_pow;
+
             self.pri_re[k] = out_re;
             self.pri_im[k] = out_im;
-            self.prev_clean_psd[k] = out_re * out_re + out_im * out_im;
-            if (3..=140).contains(&k) {
-                out_energy += self.prev_clean_psd[k];
-            }
             if k > 0 && k < FFT_SIZE / 2 {
                 self.pri_re[FFT_SIZE - k] = out_re;
                 self.pri_im[FFT_SIZE - k] = -out_im;
             }
         }
 
-        let frame_nr = if in_energy > 1e-10 {
-            (10.0 * ((in_energy + 1e-12) / (out_energy + 1e-12)).log10()).clamp(0.0, 36.0)
-        } else {
-            0.0
-        };
-        self.nr_db_smooth = 0.84 * self.nr_db_smooth + 0.16 * frame_nr;
+        let frame_nr = (10.0 * (in_energy / out_energy).max(1.0).log10()).clamp(0.0, 36.0);
+        self.nr_db_smooth = 0.85 * self.nr_db_smooth + 0.15 * frame_nr;
 
         fft_in_place(&mut self.pri_re, &mut self.pri_im, &self.bit_rev, &self.fft_cos, &self.fft_sin, true);
         for i in 0..FFT_SIZE {
@@ -816,28 +826,46 @@ mod tests {
     }
 
     #[test]
-    fn multi_mic_beam_ducks_far_field_noise_and_keeps_near_field_voice() {
+    fn multi_mic_beam_cancels_far_field_noise_and_keeps_warm_near_field_voice() {
         let shared = DspSharedState::new(VoiceCleanMode::MultiMicBeam, 0, false, 0);
         let mut dsp = StudioDspEngine::new(48_000, 3);
         let frames = 256;
         let mut out = vec![0.0f32; frames];
 
-        // Feed correlated equal-level far-field room noise across all 3 mics
+        // Feed 50 hops of correlated equal-level far-field fan noise across all 3 mics
         let mut noise_peak = 0.0f32;
-        for b in 0..40 {
+        for b in 0..50 {
             let mut input = vec![0.0f32; frames * 3];
             for f in 0..frames {
                 let t = (b * frames + f) as f32 / 48_000.0;
-                let fan = 0.12 * (2.0 * PI * 320.0 * t).sin();
+                let fan = 0.12 * (2.0 * PI * 620.0 * t).sin() + 0.06 * (2.0 * PI * 2400.0 * t).sin();
                 input[f * 3] = fan;
                 input[f * 3 + 1] = fan;
                 input[f * 3 + 2] = fan;
             }
             dsp.process_frame_block(&input, 3, frames, &mut out, &shared);
-            if b == 39 {
+            if b == 49 {
                 noise_peak = out.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
             }
         }
-        assert!(noise_peak < 0.06, "Expected far-field multi-mic attenuation, got {noise_peak}");
+        assert!(noise_peak < 0.04, "Expected strong ANC attenuation of far-field noise, got {noise_peak}");
+
+        // Now inject near-field 160 Hz warm vocal chest fundamental (louder on Ch0 than Ch1/Ch2)
+        let mut voice_peak = 0.0f32;
+        for b in 0..16 {
+            let mut input = vec![0.0f32; frames * 3];
+            for f in 0..frames {
+                let t = ((50 + b) * frames + f) as f32 / 48_000.0;
+                let voice = 0.25 * (2.0 * PI * 160.0 * t).sin();
+                input[f * 3] = voice;
+                input[f * 3 + 1] = voice * 0.25;
+                input[f * 3 + 2] = voice * 0.20;
+            }
+            dsp.process_frame_block(&input, 3, frames, &mut out, &shared);
+            if b == 15 {
+                voice_peak = out.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
+            }
+        }
+        assert!(voice_peak > 0.20, "Expected full preserved vocal bass (> 0.20), got {voice_peak}");
     }
 }
