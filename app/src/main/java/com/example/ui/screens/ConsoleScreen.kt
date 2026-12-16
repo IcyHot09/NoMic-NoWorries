@@ -70,6 +70,7 @@ fun ConsoleScreen(
     config: StreamConfig,
     probe: HardwareMicProbe,
     telemetry: StreamTelemetry,
+    discoveredPcCount: Int,
     metersFlow: StateFlow<LiveMeterSnapshot>,
     hasMicPermission: Boolean,
     onRequestMicPermission: () -> Unit,
@@ -85,14 +86,14 @@ fun ConsoleScreen(
     val isLive = telemetry.status == StreamStatus.STREAMING
     val activeRate = if (isLive) telemetry.activeSampleRateHz else config.sampleRateHz
     val activeCh = if (isLive) telemetry.activeChannelCount else config.channelMode.requestedChannels
-    val activeBits = (if (isLive) telemetry.activeBitDepth else config.bitDepth).bytesPerSample * 8
 
+    val pairedLabel = config.pairedPcs.firstOrNull { it.lastIp == config.targetIp }?.pcName
     val gainTag = if (config.preampGainDb > 0) " · +${config.preampGainDb}dB" else ""
     val nrTag = if (config.phoneDspMode != com.example.model.PhoneDspMode.OFF) " · NR" else ""
     val oledPrimary = "${activeRate / 1000}k · ${activeCh}CH$gainTag$nrTag"
     val oledSecondary = when (config.outputMode) {
         OutputMode.VBAN_WIFI -> "${config.targetIp}:${config.port}"
-        OutputMode.RMIC_STUDIO_WIFI -> "${config.targetIp}:${config.port}"
+        OutputMode.RMIC_STUDIO_WIFI -> pairedLabel ?: "${config.targetIp}:${config.port}"
         OutputMode.WEB_OBS_LINK -> "http://${probe.localWifiIp ?: "wi-fi"}:${config.port}"
         OutputMode.WIRED_LINE_OUT -> probe.wiredOutputDeviceName ?: "PLUG 3.5mm / DAC"
     }
@@ -162,8 +163,8 @@ fun ConsoleScreen(
                     )
                     MachinedIconKey(
                         icon = Icons.Rounded.Link,
-                        contentDesc = "Windows PC link and script",
-                        accent = OscilloscopeCyan,
+                        contentDesc = "Windows PC link and QR pairing",
+                        accent = if (discoveredPcCount > 0) SignalEmerald else OscilloscopeCyan,
                         onClick = onOpenPcLinkSheet,
                         tag = "open_pc_link_sheet_button"
                     )

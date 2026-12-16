@@ -12,12 +12,14 @@ import com.example.model.AudioSourceOption
 import com.example.model.BitDepthOption
 import com.example.model.ChannelModeOption
 import com.example.model.OutputMode
+import com.example.model.PairedPcDevice
 import com.example.model.PhoneDspMode
 import com.example.model.PrimaryMicChoice
 import com.example.model.SavedHostPreset
 import com.example.model.StreamConfig
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import java.util.UUID
 
 private val Context.configDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "nomic_noworries_config"
@@ -41,11 +43,29 @@ class ConfigRepository(private val context: Context) {
         val PRIMARY_MIC_CHOICE = stringPreferencesKey("primary_mic_choice")
         val PHONE_DSP_MODE = stringPreferencesKey("phone_dsp_mode")
         val AUTO_SHUTDOWN_MINUTES = intPreferencesKey("auto_shutdown_minutes")
+        val AUTO_CONNECT_PAIRED = booleanPreferencesKey("auto_connect_paired")
+        val PHONE_DEVICE_ID = stringPreferencesKey("phone_device_id")
+        val PAIRED_PCS = stringPreferencesKey("paired_pcs")
         val SAVED_HOSTS = stringPreferencesKey("saved_hosts")
     }
 
     val configFlow: Flow<StreamConfig> = context.configDataStore.data.map { prefs ->
         readFromPrefs(prefs)
+    }
+
+    suspend fun ensurePhoneDeviceId(): String {
+        var resolved = ""
+        context.configDataStore.edit { prefs ->
+            val existing = prefs[Keys.PHONE_DEVICE_ID]
+            if (!existing.isNullOrBlank()) {
+                resolved = existing
+            } else {
+                val created = UUID.randomUUID().toString().replace("-", "").take(12)
+                prefs[Keys.PHONE_DEVICE_ID] = created
+                resolved = created
+            }
+        }
+        return resolved
     }
 
     suspend fun updateConfig(transform: (StreamConfig) -> StreamConfig) {
@@ -67,6 +87,11 @@ class ConfigRepository(private val context: Context) {
             prefs[Keys.PRIMARY_MIC_CHOICE] = updated.primaryMicChoice.name
             prefs[Keys.PHONE_DSP_MODE] = updated.phoneDspMode.name
             prefs[Keys.AUTO_SHUTDOWN_MINUTES] = updated.autoShutdownMinutes
+            prefs[Keys.AUTO_CONNECT_PAIRED] = updated.autoConnectPaired
+            if (updated.phoneDeviceId.isNotBlank()) {
+                prefs[Keys.PHONE_DEVICE_ID] = updated.phoneDeviceId
+            }
+            prefs[Keys.PAIRED_PCS] = serializePairedPcs(updated.pairedPcs)
             prefs[Keys.SAVED_HOSTS] = serializeHosts(updated.savedHosts)
         }
     }
@@ -91,6 +116,9 @@ class ConfigRepository(private val context: Context) {
         val phoneDsp = prefs[Keys.PHONE_DSP_MODE]
             ?.let { runCatching { PhoneDspMode.valueOf(it) }.getOrNull() }
             ?: defaultConfig.phoneDspMode
+        val pairedPcs = prefs[Keys.PAIRED_PCS]
+            ?.let { deserializePairedPcs(it) }
+            ?: emptyList()
         val savedHosts = prefs[Keys.SAVED_HOSTS]
             ?.let { deserializeHosts(it) }
             ?: defaultConfig.savedHosts
@@ -112,8 +140,36 @@ class ConfigRepository(private val context: Context) {
             primaryMicChoice = primaryMic,
             phoneDspMode = phoneDsp,
             autoShutdownMinutes = prefs[Keys.AUTO_SHUTDOWN_MINUTES] ?: defaultConfig.autoShutdownMinutes,
+            autoConnectPaired = prefs[Keys.AUTO_CONNECT_PAIRED] ?: defaultConfig.autoConnectPaired,
+            phoneDeviceId = prefs[Keys.PHONE_DEVICE_ID] ?: "",
+            pairedPcs = pairedPcs,
             savedHosts = savedHosts
         )
+    }
+
+    private fun serializePairedPcs(pcs: List<PairedPcDevice>): String {
+        return pcs.joinToString("\n") { p ->
+            val safeName = p.pcName.replace("|", " ").replace("\n", " ")
+            "${p.pcId}|$safeName|${p.lastIp}|${p.port}|${p.pairToken}|${p.pairedAtMs}"
+        }
+    }
+
+    private fun deserializePairedPcs(raw: String): List<PairedPcDevice> {
+        if (raw.isBlank()) return emptyList()
+        return raw.lines().mapNotNull { line ->
+            val parts = line.split("|")
+            if (parts.size < 6) return@mapNotNull null
+            val port = parts[3].toIntOrNull() ?: return@mapNotNull null
+            val ts = parts[5].toLongOrNull() ?: 0L
+            PairedPcDevice(
+                pcId = parts[0],
+                pcName = parts[1],
+                lastIp = parts[2],
+                port = port,
+                pairToken = parts[4],
+                pairedAtMs = ts
+            )
+        }
     }
 
     private fun serializeHosts(hosts: List<SavedHostPreset>): String {

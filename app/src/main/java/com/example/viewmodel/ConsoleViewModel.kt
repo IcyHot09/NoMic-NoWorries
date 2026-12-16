@@ -1,27 +1,29 @@
 package com.example.viewmodel
 
+import android.Manifest
 import android.app.Application
-import android.net.Uri
+import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
-import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.audio.HardwareMicProber
 import com.example.audio.MicStreamService
-import com.example.audio.PcStudioScriptGenerator
 import com.example.audio.StreamSessionState
 import com.example.data.ConfigRepository
 import com.example.model.AudioSourceOption
 import com.example.model.BitDepthOption
 import com.example.model.ChannelModeOption
+import com.example.model.DiscoveredPc
 import com.example.model.HardwareMicProbe
 import com.example.model.OutputMode
+import com.example.model.PairedPcDevice
 import com.example.model.PhoneDspMode
 import com.example.model.PrimaryMicChoice
 import com.example.model.SavedHostPreset
 import com.example.model.StreamConfig
 import com.example.model.StreamStatus
 import com.example.model.StreamTelemetry
+import com.example.network.LanDiscoveryManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -30,7 +32,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -46,7 +47,6 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
     )
 
     val telemetry: StateFlow<StreamTelemetry> = StreamSessionState.telemetry
-
     val meters: StateFlow<com.example.audio.LiveMeterSnapshot> = StreamSessionState.meters
 
     private val _probe = MutableStateFlow(HardwareMicProber.probe(application.applicationContext))
@@ -58,12 +58,190 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
     private val _userBanner = MutableStateFlow<String?>(null)
     val userBanner: StateFlow<String?> = _userBanner.asStateFlow()
 
+    @Volatile
+    private var resolvedPhoneId: String = ""
+    @Volatile
+    private var userManuallyStopped: Boolean = false
+    @Volatile
+    private var autoConnectInFlight: Boolean = false
+
+    private val discoveryManager = LanDiscoveryManager(
+        scope = viewModelScope,
+        phoneIdProvider = { resolvedPhoneId.ifBlank { config.value.phoneDeviceId } },
+        micCountProvider = { _probe.value.microphones.size.coerceAtLeast(1) },
+        pairedPcIdsProvider = { config.value.pairedPcs.map { it.pcId }.toSet() },
+        onPcBeaconSeen = ::handlePcBeaconSeen,
+        onPairConfirmedByPc = { pc ->
+            viewModelScope.launch {
+                savePairedPc(pc)
+                _userBanner.value = "Paired with ${pc.pcName}"
+            }
+        }
+    )
+
+    val discoveredPcs: StateFlow<List<DiscoveredPc>> = discoveryManager.discoveredPcs
+
+    init {
+        viewModelScope.launch {
+            resolvedPhoneId = repo.ensurePhoneDeviceId()
+            discoveryManager.start()
+        }
+    }
+
+    override fun onCleared() {
+        discoveryManager.stop()
+        super.onCleared()
+    }
+
     fun reprobeHardware() {
         _probe.value = HardwareMicProber.probe(getApplication())
+        discoveryManager.triggerImmediateScan()
+    }
+
+    fun refreshLanDiscovery() {
+        discoveryManager.triggerImmediateScan()
     }
 
     fun clearUserBanner() {
         _userBanner.value = null
+    }
+
+    fun toggleAutoConnectPaired() {
+        viewModelScope.launch {
+            val nextVal = !config.value.autoConnectPaired
+            repo.updateConfig { it.copy(autoConnectPaired = nextVal) }
+            if (nextVal) {
+                userManuallyStopped = false
+                discoveryManager.triggerImmediateScan()
+            }
+        }
+    }
+
+    fun pairAndConnectPc(pc: DiscoveredPc, startIfPermitted: Boolean = true) {
+        userManuallyStopped = false
+        viewModelScope.launch {
+            savePairedPc(pc)
+            discoveryManager.sendPairRequest(pc.ip, pc.pairToken)
+            val updated = config.value.copy(
+                outputMode = OutputMode.RMIC_STUDIO_WIFI,
+                targetIp = pc.ip,
+                port = pc.port,
+                phoneDeviceId = resolvedPhoneId.ifBlank { config.value.phoneDeviceId }
+            )
+            repo.updateConfig {
+                it.copy(
+                    outputMode = OutputMode.RMIC_STUDIO_WIFI,
+                    targetIp = pc.ip,
+                    port = pc.port
+                )
+            }
+            _userBanner.value = "Linked to ${pc.pcName} (${pc.ip})"
+            if (startIfPermitted && hasRecordAudioPermission()) {
+                if (telemetry.value.status == StreamStatus.STREAMING) {
+                    restartStreamWith(updated)
+                } else {
+                    startStreamWithConfig(updated)
+                }
+            }
+        }
+    }
+
+    fun connectPairedPc(paired: PairedPcDevice) {
+        val liveMatch = discoveredPcs.value.firstOrNull { it.pcId == paired.pcId }
+        val targetIp = liveMatch?.ip ?: paired.lastIp
+        val targetPort = liveMatch?.port ?: paired.port
+        pairAndConnectPc(
+            DiscoveredPc(
+                pcId = paired.pcId,
+                pcName = paired.pcName,
+                ip = targetIp,
+                port = targetPort,
+                pairToken = liveMatch?.pairToken?.ifBlank { paired.pairToken } ?: paired.pairToken,
+                lastSeenMs = System.currentTimeMillis()
+            ),
+            startIfPermitted = true
+        )
+    }
+
+    fun removePairedPc(pcId: String) {
+        viewModelScope.launch {
+            repo.updateConfig { current ->
+                current.copy(pairedPcs = current.pairedPcs.filterNot { it.pcId == pcId })
+            }
+        }
+    }
+
+    fun handleScannedQr(rawQr: String): Boolean {
+        val parsed = LanDiscoveryManager.parsePairingQr(rawQr)
+        if (parsed == null) {
+            _userBanner.value = "Not a NoMic NoWorries PC QR code."
+            return false
+        }
+        pairAndConnectPc(parsed, startIfPermitted = true)
+        return true
+    }
+
+    private fun handlePcBeaconSeen(pc: DiscoveredPc) {
+        val current = config.value
+        val existingPaired = current.pairedPcs.firstOrNull { it.pcId == pc.pcId } ?: return
+
+        viewModelScope.launch {
+            // Silently refresh DHCP IP / port if the paired PC's LAN IP changed
+            if (existingPaired.lastIp != pc.ip || existingPaired.port != pc.port || existingPaired.pcName != pc.pcName) {
+                savePairedPc(pc)
+            }
+
+            // Auto-connect when paired PC appears on Wi-Fi!
+            if (current.autoConnectPaired &&
+                !userManuallyStopped &&
+                !autoConnectInFlight &&
+                telemetry.value.status == StreamStatus.STANDBY &&
+                hasRecordAudioPermission()
+            ) {
+                autoConnectInFlight = true
+                try {
+                    val updated = config.value.copy(
+                        outputMode = OutputMode.RMIC_STUDIO_WIFI,
+                        targetIp = pc.ip,
+                        port = pc.port,
+                        phoneDeviceId = resolvedPhoneId.ifBlank { config.value.phoneDeviceId }
+                    )
+                    repo.updateConfig {
+                        it.copy(
+                            outputMode = OutputMode.RMIC_STUDIO_WIFI,
+                            targetIp = pc.ip,
+                            port = pc.port
+                        )
+                    }
+                    startStreamWithConfig(updated)
+                    _userBanner.value = "Auto-connected to ${pc.pcName}"
+                } finally {
+                    autoConnectInFlight = false
+                }
+            }
+        }
+    }
+
+    private suspend fun savePairedPc(pc: DiscoveredPc) {
+        repo.updateConfig { current ->
+            val filtered = current.pairedPcs.filterNot { it.pcId == pc.pcId }
+            val entry = PairedPcDevice(
+                pcId = pc.pcId,
+                pcName = pc.pcName,
+                lastIp = pc.ip,
+                port = pc.port,
+                pairToken = pc.pairToken,
+                pairedAtMs = System.currentTimeMillis()
+            )
+            current.copy(pairedPcs = (listOf(entry) + filtered).take(8))
+        }
+    }
+
+    private fun hasRecordAudioPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            getApplication(),
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
     }
 
     fun selectOutputMode(mode: OutputMode) {
@@ -151,7 +329,6 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
 
     fun selectAudioSource(source: AudioSourceOption) {
         updateAndRestartIfLive { current ->
-            // Smart gain staging: RAW (UNPROCESSED) sits ~24-36 dB lower by Android CDD spec
             val smartGain = when {
                 source == AudioSourceOption.UNPROCESSED && current.preampGainDb == 0 -> 24
                 source != AudioSourceOption.UNPROCESSED && current.audioSource == AudioSourceOption.UNPROCESSED && current.preampGainDb == 24 -> 0
@@ -212,14 +389,21 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun startStream() {
-        val current = config.value
+        userManuallyStopped = false
+        val current = config.value.copy(
+            phoneDeviceId = resolvedPhoneId.ifBlank { config.value.phoneDeviceId }
+        )
+        startStreamWithConfig(current)
+    }
+
+    private fun startStreamWithConfig(current: StreamConfig) {
         val currentProbe = HardwareMicProber.probe(getApplication())
         _probe.value = currentProbe
 
         when (current.outputMode) {
             OutputMode.VBAN_WIFI, OutputMode.RMIC_STUDIO_WIFI -> {
                 if (!isValidHostOrIp(current.targetIp)) {
-                    _userBanner.value = "Set a valid Windows PC IP address on the PC Link tab first."
+                    _userBanner.value = "Pair a Windows PC via QR or Auto-Detect on PC Link first."
                     return
                 }
                 if (currentProbe.localWifiIp == null) {
@@ -247,6 +431,7 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun stopStream() {
+        userManuallyStopped = true
         val ctx = getApplication<Application>()
         ctx.stopService(android.content.Intent(ctx, MicStreamService::class.java))
     }
@@ -258,7 +443,8 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
             _userBanner.value = "Plug in a 3.5mm or USB-C DAC cable to activate Wired Line-Out."
             return
         }
-        ContextCompat.startForegroundService(ctx, MicStreamService.createStartIntent(ctx, updated))
+        val withId = updated.copy(phoneDeviceId = resolvedPhoneId.ifBlank { updated.phoneDeviceId })
+        ContextCompat.startForegroundService(ctx, MicStreamService.createStartIntent(ctx, withId))
     }
 
     fun resetClipLeds() {
@@ -296,18 +482,6 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
             }
             _pingResult.value = result
         }
-    }
-
-    fun generatePcScript(): String = PcStudioScriptGenerator.generatePythonReceiver(config.value)
-
-    fun createExportScriptUri(): Uri? {
-        return runCatching {
-            val ctx = getApplication<Application>()
-            val exportDir = File(ctx.cacheDir, "exports").apply { mkdirs() }
-            val file = File(exportDir, "nomic_pc_studio.py")
-            file.writeText(generatePcScript(), Charsets.UTF_8)
-            FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
-        }.getOrNull()
     }
 
     fun isValidHostOrIp(value: String): Boolean {

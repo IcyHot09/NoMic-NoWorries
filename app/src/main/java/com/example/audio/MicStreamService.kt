@@ -217,6 +217,20 @@ class MicStreamService : Service() {
             val isUnprocessed = captureSetup.sourceLabel == AudioSourceOption.UNPROCESSED.label
 
             // Connected NIO DatagramChannel (non-blocking for zero-stall writes + ACK reads)
+            val helloPacketBytes: ByteBuffer? = if (config.outputMode == OutputMode.RMIC_STUDIO_WIFI) {
+                val phoneId = config.phoneDeviceId.ifBlank { "android" }
+                val phoneName = com.example.network.LanDiscoveryManager.friendlyPhoneName().replace("|", " ")
+                val matchedToken = config.pairedPcs.firstOrNull { it.lastIp == config.targetIp }?.pairToken ?: ""
+                val msg = "NOMIC_HELLO|$phoneId|$phoneName|$matchedToken".toByteArray(Charsets.UTF_8)
+                ByteBuffer.allocateDirect(msg.size).apply {
+                    put(msg)
+                    flip()
+                }
+            } else {
+                null
+            }
+            var lastHelloNs = 0L
+
             when (config.outputMode) {
                 OutputMode.VBAN_WIFI, OutputMode.RMIC_STUDIO_WIFI -> {
                     val targetPort = config.port.coerceIn(1024, 65535)
@@ -225,6 +239,11 @@ class MicStreamService : Service() {
                         runCatching { setOption(StandardSocketOptions.IP_TOS, 0xB8) }
                         runCatching { setOption(StandardSocketOptions.SO_SNDBUF, 32768) }
                         connect(InetSocketAddress(config.targetIp.trim(), targetPort))
+                    }
+                    if (helloPacketBytes != null) {
+                        helloPacketBytes.rewind()
+                        runCatching { udpChannel.write(helloPacketBytes) }
+                        lastHelloNs = System.nanoTime()
                     }
                 }
                 OutputMode.WEB_OBS_LINK -> {
@@ -528,8 +547,13 @@ class MicStreamService : Service() {
                     val elapsedSec = ((nowNs - lastWatchdogTickNs) / 1_000_000_000L).coerceAtLeast(1L)
                     lastWatchdogTickNs = nowNs
 
-                    // Non-blocking drain of RMIC_ACK heartbeat packets from PC Python receiver
+                    // Periodically re-send NOMIC_HELLO identity packet + drain NOMIC_ACK heartbeats from Windows PC
                     if (config.outputMode == OutputMode.RMIC_STUDIO_WIFI && udpChannel != null) {
+                        if (helloPacketBytes != null && nowNs - lastHelloNs >= 5_000_000_000L) {
+                            lastHelloNs = nowNs
+                            helloPacketBytes.rewind()
+                            runCatching { udpChannel.write(helloPacketBytes) }
+                        }
                         try {
                             while (true) {
                                 ackScratchBuf.clear()
@@ -651,8 +675,20 @@ class MicStreamService : Service() {
             if (config.audioSource != AudioSourceOption.VOICE_RECOGNITION) add(AudioSourceOption.VOICE_RECOGNITION)
             if (config.audioSource != AudioSourceOption.CAMCORDER) add(AudioSourceOption.CAMCORDER)
         }
+        // Dynamically detect how many physical microphones this phone exposes (1..4)
+        val detectedMicCount = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching { audioManager.microphones.size }.getOrDefault(2).coerceIn(1, 4)
+        } else {
+            2
+        }
         val channelAttempts = when (config.channelMode) {
-            ChannelModeOption.MULTI_MIC_PROBE -> listOf(3, 4, 2, 1)
+            ChannelModeOption.MULTI_MIC_PROBE -> buildList {
+                // Start from the device's actual detected mic count (e.g., 4->3->2->1 on 4-mic phones)
+                for (c in detectedMicCount downTo 1) add(c)
+                if (3 !in this) add(3)
+                if (2 !in this) add(2)
+                if (1 !in this) add(1)
+            }
             ChannelModeOption.DUAL_MIC_STEREO -> listOf(2, 1)
             ChannelModeOption.MONO_PRIMARY -> listOf(1)
         }
@@ -961,7 +997,8 @@ class MicStreamService : Service() {
             autoLevelBoost = intent.getBooleanExtra(EXTRA_AUTO_LEVEL, true),
             primaryMicChoice = primaryMic,
             phoneDspMode = phoneDsp,
-            autoShutdownMinutes = intent.getIntExtra(EXTRA_AUTO_SHUTDOWN_MINUTES, 30)
+            autoShutdownMinutes = intent.getIntExtra(EXTRA_AUTO_SHUTDOWN_MINUTES, 30),
+            phoneDeviceId = intent.getStringExtra(EXTRA_PHONE_DEVICE_ID) ?: ""
         )
     }
 
@@ -987,6 +1024,7 @@ class MicStreamService : Service() {
         private const val EXTRA_PRIMARY_MIC = "extra_primary_mic"
         private const val EXTRA_PHONE_DSP_MODE = "extra_phone_dsp_mode"
         private const val EXTRA_AUTO_SHUTDOWN_MINUTES = "extra_auto_shutdown_minutes"
+        private const val EXTRA_PHONE_DEVICE_ID = "extra_phone_device_id"
 
         fun createStartIntent(context: Context, config: StreamConfig): Intent {
             return Intent(context, MicStreamService::class.java).apply {
@@ -1006,6 +1044,7 @@ class MicStreamService : Service() {
                 putExtra(EXTRA_PRIMARY_MIC, config.primaryMicChoice.name)
                 putExtra(EXTRA_PHONE_DSP_MODE, config.phoneDspMode.name)
                 putExtra(EXTRA_AUTO_SHUTDOWN_MINUTES, config.autoShutdownMinutes)
+                putExtra(EXTRA_PHONE_DEVICE_ID, config.phoneDeviceId)
             }
         }
     }

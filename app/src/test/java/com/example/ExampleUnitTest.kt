@@ -143,6 +143,19 @@ class ExampleUnitTest {
     }
 
     @Test
+    fun qrPairingUri_parsesRustPcQrPayloadAccurately() {
+        val parsed = com.example.network.LanDiscoveryManager.parsePairingQr(
+            "nomic://pair?id=a1b2c3d4e5f6&name=Gaming%20PC&ip=192.168.1.42&port=6985&tok=K7M9P2"
+        )
+        assertNotNull(parsed)
+        assertEquals("a1b2c3d4e5f6", parsed!!.pcId)
+        assertEquals("Gaming PC", parsed.pcName)
+        assertEquals("192.168.1.42", parsed.ip)
+        assertEquals(6985, parsed.port)
+        assertEquals("K7M9P2", parsed.pairToken)
+    }
+
+    @Test
     fun triggerAutoShutdown_updatesStateAndEmitsEvent() {
         val before = StreamSessionState.autoShutdownEvents.value
         StreamSessionState.triggerAutoShutdown("Auto-shutdown: no PC connected for 30m")

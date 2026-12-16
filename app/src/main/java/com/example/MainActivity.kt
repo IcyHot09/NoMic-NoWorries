@@ -44,12 +44,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.audio.StreamSessionState
 import com.example.model.StreamStatus
+import com.example.ui.components.QrScannerOverlay
 import com.example.ui.screens.ConsoleScreen
 import com.example.ui.screens.HardwareSheetContent
 import com.example.ui.screens.PcLinkSheetContent
+import com.example.ui.theme.NoMicNoWorriesTheme
 import com.example.ui.theme.ObsidianChassis
 import com.example.ui.theme.RackPanelDark
-import com.example.ui.theme.NoMicNoWorriesTheme
 import com.example.viewmodel.ConsoleViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -86,10 +87,12 @@ private fun NoMicNoWorriesApp(
     val config by viewModel.config.collectAsStateWithLifecycle()
     val probe by viewModel.probe.collectAsStateWithLifecycle()
     val telemetry by viewModel.telemetry.collectAsStateWithLifecycle()
+    val discoveredPcs by viewModel.discoveredPcs.collectAsStateWithLifecycle()
     val pingResult by viewModel.pingResult.collectAsStateWithLifecycle()
     val userBanner by viewModel.userBanner.collectAsStateWithLifecycle()
 
     var activeSheet by rememberSaveable { mutableStateOf(ActiveSheet.NONE) }
+    var showQrScanner by rememberSaveable { mutableStateOf(false) }
     var startAfterPermission by remember { mutableStateOf(false) }
 
     var hasMicPermission by remember {
@@ -117,6 +120,30 @@ private fun NoMicNoWorriesApp(
             scope.launch {
                 snackbarHostState.showSnackbar("Mic permission required.")
             }
+        }
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            activeSheet = ActiveSheet.NONE
+            showQrScanner = true
+        } else {
+            scope.launch {
+                snackbarHostState.showSnackbar("Camera permission needed to scan PC QR code.")
+            }
+        }
+    }
+
+    fun openQrScanner() {
+        val hasCam = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        if (hasCam) {
+            activeSheet = ActiveSheet.NONE
+            showQrScanner = true
+        } else {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
         }
     }
 
@@ -156,14 +183,12 @@ private fun NoMicNoWorriesApp(
     val autoShutdownEvent by StreamSessionState.autoShutdownEvents.collectAsStateWithLifecycle()
     val launchTimestamp = remember { System.currentTimeMillis() }
 
-    // Shut down the app cleanly when MicStreamService triggers a no-PC auto-shutdown
     LaunchedEffect(autoShutdownEvent) {
         if (autoShutdownEvent > launchTimestamp) {
             onShutdownApp()
         }
     }
 
-    // Standby idle auto-shutdown when no PC is streaming for autoShutdownMinutes
     LaunchedEffect(telemetry.status, config.autoShutdownMinutes) {
         if (telemetry.status == StreamStatus.STANDBY && config.autoShutdownMinutes > 0) {
             delay(config.autoShutdownMinutes * 60_000L)
@@ -184,21 +209,6 @@ private fun NoMicNoWorriesApp(
         scope.launch { snackbarHostState.showSnackbar(confirmation) }
     }
 
-    fun shareScriptFile() {
-        val uri = viewModel.createExportScriptUri()
-        if (uri == null) {
-            scope.launch { snackbarHostState.showSnackbar("Export failed.") }
-            return
-        }
-        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-            type = "text/x-python"
-            putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_SUBJECT, "nomic_pc_studio.py")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        context.startActivity(Intent.createChooser(shareIntent, "Share nomic_pc_studio.py"))
-    }
-
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         containerColor = ObsidianChassis,
@@ -209,6 +219,7 @@ private fun NoMicNoWorriesApp(
             config = config,
             probe = probe,
             telemetry = telemetry,
+            discoveredPcCount = discoveredPcs.size,
             metersFlow = viewModel.meters,
             hasMicPermission = hasMicPermission,
             onRequestMicPermission = { requestRequiredPermissions(startImmediately = false) },
@@ -235,7 +246,10 @@ private fun NoMicNoWorriesApp(
             onResetClipLeds = viewModel::resetClipLeds,
             onCopyText = ::copyToClipboard,
             onOpenHardwareSheet = { activeSheet = ActiveSheet.HARDWARE },
-            onOpenPcLinkSheet = { activeSheet = ActiveSheet.PC_LINK },
+            onOpenPcLinkSheet = {
+                viewModel.refreshLanDiscovery()
+                activeSheet = ActiveSheet.PC_LINK
+            },
             modifier = Modifier.padding(innerPadding)
         )
     }
@@ -269,7 +283,20 @@ private fun NoMicNoWorriesApp(
                     PcLinkSheetContent(
                         config = config,
                         probe = probe,
+                        discoveredPcs = discoveredPcs,
                         pingResult = pingResult,
+                        onScanQrClick = ::openQrScanner,
+                        onRefreshDiscovery = viewModel::refreshLanDiscovery,
+                        onToggleAutoConnect = viewModel::toggleAutoConnectPaired,
+                        onPairAndConnectPc = { pc ->
+                            viewModel.pairAndConnectPc(pc, startIfPermitted = true)
+                            activeSheet = ActiveSheet.NONE
+                        },
+                        onConnectPairedPc = { paired ->
+                            viewModel.connectPairedPc(paired)
+                            activeSheet = ActiveSheet.NONE
+                        },
+                        onRemovePairedPc = viewModel::removePairedPc,
                         onUpdateNetwork = viewModel::updateNetworkTarget,
                         onSavePreset = viewModel::saveHostPreset,
                         onApplyPreset = viewModel::applyHostPreset,
@@ -281,5 +308,15 @@ private fun NoMicNoWorriesApp(
                 ActiveSheet.NONE -> Unit
             }
         }
+    }
+
+    if (showQrScanner) {
+        QrScannerOverlay(
+            onQrScanned = { raw ->
+                showQrScanner = false
+                viewModel.handleScannedQr(raw)
+            },
+            onDismiss = { showQrScanner = false }
+        )
     }
 }

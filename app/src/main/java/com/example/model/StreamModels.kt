@@ -135,13 +135,31 @@ data class SavedHostPreset(
     val mode: OutputMode
 )
 
+data class DiscoveredPc(
+    val pcId: String,
+    val pcName: String,
+    val ip: String,
+    val port: Int,
+    val pairToken: String,
+    val lastSeenMs: Long
+)
+
+data class PairedPcDevice(
+    val pcId: String,
+    val pcName: String,
+    val lastIp: String,
+    val port: Int,
+    val pairToken: String,
+    val pairedAtMs: Long
+)
+
 data class StreamConfig(
-    val outputMode: OutputMode = OutputMode.VBAN_WIFI,
+    val outputMode: OutputMode = OutputMode.RMIC_STUDIO_WIFI,
     val targetIp: String = "192.168.1.100",
-    val port: Int = 6980,
+    val port: Int = 6985,
     val streamName: String = "NoMic",
     val audioSource: AudioSourceOption = AudioSourceOption.UNPROCESSED,
-    val channelMode: ChannelModeOption = ChannelModeOption.DUAL_MIC_STEREO,
+    val channelMode: ChannelModeOption = ChannelModeOption.MULTI_MIC_PROBE,
     val sampleRateHz: Int = 48000,
     val bitDepth: BitDepthOption = BitDepthOption.PCM_16,
     val samplesPerPacket: Int = 128,
@@ -151,9 +169,12 @@ data class StreamConfig(
     val primaryMicChoice: PrimaryMicChoice = PrimaryMicChoice.AUTO,
     val phoneDspMode: PhoneDspMode = PhoneDspMode.OFF,
     val autoShutdownMinutes: Int = 30,
+    val autoConnectPaired: Boolean = true,
+    val phoneDeviceId: String = "",
+    val pairedPcs: List<PairedPcDevice> = emptyList(),
     val savedHosts: List<SavedHostPreset> = listOf(
-        SavedHostPreset("Studio PC (VBAN)", "192.168.1.100", 6980, OutputMode.VBAN_WIFI),
-        SavedHostPreset("Studio PC (App)", "192.168.1.100", 6985, OutputMode.RMIC_STUDIO_WIFI)
+        SavedHostPreset("Studio PC (App)", "192.168.1.100", 6985, OutputMode.RMIC_STUDIO_WIFI),
+        SavedHostPreset("Studio PC (VBAN)", "192.168.1.100", 6980, OutputMode.VBAN_WIFI)
     )
 ) {
     fun headerBytes(): Int = when (outputMode) {
